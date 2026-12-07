@@ -269,7 +269,7 @@ export default function ProjectListPage({ currentUser, onSelectProject, onOpenTe
             </span>
             {p.isActive === false && <InactiveBadge />}
             {p.isOverdue && <OverdueBadge days={p.overdueDays} />}
-            {p.isHealthy && (
+            {manageMode && p.isHealthy && (
               <span title="Marked healthy by a superadmin — overdue and delay are not shown" style={{ display: 'inline-flex', color: theme.colors.success, flexShrink: 0 }}>
                 <CheckCircle2 size={12} strokeWidth={2.4} />
               </span>
@@ -449,9 +449,9 @@ export default function ProjectListPage({ currentUser, onSelectProject, onOpenTe
           </BtnGhost>
           {isAdmin && (
             <BtnGhost onClick={() => { if (manageMode) exitManage(); else { exitSelect(); setManageMode(true); } }}
-              title="Superadmin: hide projects from everyone, or mark them healthy"
+              title="Superadmin: hide projects from everyone"
               style={manageMode ? { borderColor: theme.colors.espresso, color: theme.colors.espresso } : undefined}>
-              {manageMode ? 'Done' : 'Hide / Healthy'}
+              {manageMode ? 'Done' : 'Hide'}
             </BtnGhost>
           )}
           <BtnPrimary onClick={() => setShowCreate(true)}>
