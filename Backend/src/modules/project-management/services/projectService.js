@@ -5,6 +5,7 @@ const audit = require('./auditService');
 const { deriveProjectStatus, getProjectStats } = require('./progressService');
 const { getProjectDelayDays, getOverdueDays } = require('./delayService');
 const { isInactive } = require('./dependencyService');
+const projectFlags = require('./projectFlagService');
 const pmChatService = require('./pmChatService');
 const dateChangeRequestService = require('./dateChangeRequestService');
 
@@ -38,6 +39,9 @@ async function resyncProjectActivityThreads(projectId) {
 // return the {items, total} paginated shape instead of a flat array.
 async function listProjects(userId, isAdmin = false, opts = {}) {
   const { page, pageSize, search } = opts;
+  // A superadmin's manage mode asks for hidden projects too; everyone else (and every aggregate) never sees them.
+  const flagSql = await projectFlags.sqlFlags('p');
+  const hiddenClause = (isAdmin && opts.showHidden) ? '' : `AND ${flagSql.hidden} = 0`;
   const paginated = Number.isInteger(page) && Number.isInteger(pageSize);
 
   const pool = await getPool();
@@ -69,6 +73,7 @@ async function listProjects(userId, isAdmin = false, opts = {}) {
              p.planned_start AS plannedStart, p.planned_end AS plannedEnd,
              p.created_at AS createdAt, pm.role AS myRole, p.is_active AS isActive,
              p.group_id AS groupId, grp.name AS groupName,
+             ${flagSql.hidden} AS isHidden, ${flagSql.healthy} AS isHealthy,
              COALESCE(NULLIF(TRIM(CONCAT(u.first_name,' ',u.last_name)),''), u.email) AS ownerName,
              -- Raw "past its own planned_end" only — status exclusion
              -- applied in JS below against the DERIVED status (see the
@@ -86,7 +91,7 @@ async function listProjects(userId, isAdmin = false, opts = {}) {
       ${joinClause}
       LEFT JOIN auth_users u ON u.user_id=p.owner_id
       LEFT JOIN pm_project_groups grp ON grp.group_id=p.group_id
-      WHERE p.is_deleted=0 ${searchClause}
+      WHERE p.is_deleted=0 ${hiddenClause} ${searchClause}
       ORDER BY p.is_active DESC, p.modified_at DESC
       ${paginationClause}
     `);
@@ -123,6 +128,7 @@ async function listProjects(userId, isAdmin = false, opts = {}) {
   // see its comment in progressService.js.
   await Promise.all(rows.map(async (p) => {
     const stats = await getProjectStats(p.projectId);
+    p.isHidden = Boolean(p.isHidden); p.isHealthy = Boolean(p.isHealthy);
     p.progress = stats.progress;
     p.status = deriveProjectStatus(p.progress, p.status, stats.hasActiveWork);
     // Gated on actually having a task somewhere underneath it — see the
@@ -130,15 +136,21 @@ async function listProjects(userId, isAdmin = false, opts = {}) {
     // is NOT date-gated, unlike isOverdue — see phaseService's own comment.
     p.isOverdue = Boolean(p.plannedEndPassed) && p.status !== 'Completed' && p.status !== 'Closed' && stats.hasTasks;
     p.overdueDays = p.isOverdue ? getOverdueDays(p.plannedEnd) : 0;
+    // Marked healthy by a superadmin: shown without any overdue/delay (display only — the real data is not touched).
+    if (p.isHealthy) { p.isOverdue = false; p.overdueDays = 0; }
     p.emptyState = stats.phaseCount === 0 ? 'noPhases' : (stats.hasTasks ? null : 'noTasks');
     delete p.plannedEndPassed;
   }));
   return paginated ? { items: rows, total, page, pageSize } : rows;
 }
 
+// Superadmin action: see projectFlagService.setFlags.
+const setProjectFlags = (actorId, projectIds, change) => projectFlags.setFlags(actorId, projectIds, change);
+
 async function getProject(projectId, userId, isAdmin = false) {
   const pool = await getPool();
   const req = pool.request().input('projectId', sql.Int, projectId).input('userId', sql.UniqueIdentifier, userId);
+  const flagSql = await projectFlags.sqlFlags('p');
   const joinClause = isAdmin
     ? 'LEFT JOIN pm_members pm ON pm.project_id=p.project_id AND pm.user_id=@userId'
     : 'INNER JOIN pm_members pm ON pm.project_id=p.project_id AND pm.user_id=@userId';
@@ -146,6 +158,7 @@ async function getProject(projectId, userId, isAdmin = false) {
       SELECT p.project_id AS projectId, p.name, p.description, p.status,
              p.planned_start AS plannedStart, p.planned_end AS plannedEnd,
              p.dept_id AS deptId, p.created_at AS createdAt, p.modified_at AS modifiedAt,
+             ${flagSql.hidden} AS isHidden, ${flagSql.healthy} AS isHealthy,
              pm.role AS myRole, p.is_active AS isActive,
              COALESCE(NULLIF(TRIM(CONCAT(u.first_name,' ',u.last_name)),''), u.email) AS ownerName,
              -- Raw "past its own planned_end" only — status exclusion
@@ -177,9 +190,11 @@ async function getProject(projectId, userId, isAdmin = false) {
   proj.status = deriveProjectStatus(progress, proj.status, stats.hasActiveWork);
   proj.isOverdue = Boolean(proj.plannedEndPassed) && proj.status !== 'Completed' && proj.status !== 'Closed' && stats.hasTasks;
   proj.overdueDays = proj.isOverdue ? getOverdueDays(proj.plannedEnd) : 0;
+  proj.isHidden = Boolean(proj.isHidden); proj.isHealthy = Boolean(proj.isHealthy);
+  if (proj.isHealthy) { proj.isOverdue = false; proj.overdueDays = 0; }
   proj.emptyState = stats.phaseCount === 0 ? 'noPhases' : (stats.hasTasks ? null : 'noTasks');
   delete proj.plannedEndPassed;
-  const delayDays = (proj.status === 'Completed' || proj.status === 'Closed')
+  const delayDays = (proj.status === 'Completed' || proj.status === 'Closed' || proj.isHealthy)
     ? 0
     : await getProjectDelayDays(projectId, proj.plannedEnd);
   // Cheap Report-tab visibility flag (admin OR an explicit report member) —
@@ -602,6 +617,7 @@ async function removeMember(projectId, targetUserId, actorUserId) {
 }
 
 module.exports = {
+  setProjectFlags,
   listProjects, getProject, createProject, updateProject, deleteProject, reactivateProject,
   getMembers, getProjectMembersHierarchy, addMember, updateMemberRole, removeMember,
 };

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, useCallback, Fragment } from 'react';
 import { useTheme } from '@emotion/react';
-import { FolderKanban, RotateCcw, Trash2, ChevronDown, ChevronRight, Pencil, ChevronsDownUp, ChevronsUpDown } from 'lucide-react';
+import { FolderKanban, RotateCcw, Trash2, ChevronDown, ChevronRight, Pencil, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, CheckCircle2 } from 'lucide-react';
 import StatusBadge, { InactiveBadge, statusLabel } from '../components/StatusBadge';
 import EmptyStateHint from '../components/EmptyStateHint';
 import ProgressBar from '../components/ProgressBar';
@@ -79,10 +79,16 @@ function durationInfo(plannedStart, plannedEnd, status) {
 
 export default function ProjectListPage({ currentUser, onSelectProject, onOpenTemplates }) {
   const theme = useTheme();
+  // Superadmin "manage visibility" mode: tick projects, then hide / unhide them or mark them healthy. While it is on, hidden
+  // projects are listed too (greyed) so they can be brought back. Only a superadmin can switch it on.
+  const [manageMode, setManageMode] = useState(false);
+  const [manageIds, setManageIds] = useState(new Set());
+  const [flagBusy, setFlagBusy] = useState(false);
+  const [flagMsg, setFlagMsg] = useState('');
   const {
     projects, total, search, setSearch, hasMore,
     loading, loadingMore, error, loadMore, refetch,
-  } = useProjectList();
+  } = useProjectList(manageMode);
   const [showCreate, setShowCreate] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
 
@@ -178,6 +184,19 @@ export default function ProjectListPage({ currentUser, onSelectProject, onOpenTe
     try { await projectApi.reactivate(project.projectId); refetch(); } catch {}
   };
 
+  // ── Superadmin: hide / healthy ──────────────────────────────────────────────
+  const toggleManaged = (id) => setManageIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const exitManage = () => { setManageMode(false); setManageIds(new Set()); setFlagMsg(''); };
+  const applyFlags = async (change, ids) => {
+    if (!ids.length || flagBusy) return;
+    if (change.hidden === true && ids.length > 0
+        && !window.confirm(`Hide ${ids.length} project${ids.length === 1 ? '' : 's'} from every user's project list and dashboards?\n\nNothing is deleted — you can unhide them here again.`)) return;
+    setFlagBusy(true); setFlagMsg('');
+    try { await projectApi.setFlags(ids, change); setManageIds(new Set()); await refetch(); }
+    catch (err) { setFlagMsg(err?.response?.data?.error || 'Could not save the change.'); }
+    finally { setFlagBusy(false); }
+  };
+
   // ── Group actions ───────────────────────────────────────────────────────────
   const toggleSelected = (id) => setSelectedIds(prev => {
     const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n;
@@ -226,15 +245,17 @@ export default function ProjectListPage({ currentUser, onSelectProject, onOpenTe
     const checked = selectedIds.has(p.projectId);
     return (
       <ListRow key={p.projectId}
-        onClick={selectMode ? (selectable ? () => toggleSelected(p.projectId) : undefined) : () => onSelectProject(p.projectId)}
+        onClick={manageMode ? () => toggleManaged(p.projectId) : selectMode ? (selectable ? () => toggleSelected(p.projectId) : undefined) : () => onSelectProject(p.projectId)}
         style={{
           minHeight: 36, padding: '5px 10px',
           cursor: selectMode && !selectable ? 'default' : 'pointer',
-          opacity: selectMode && !selectable ? 0.45 : 1,
-          background: checked ? `${theme.colors.espresso}14` : undefined,
+          opacity: (selectMode && !selectable) ? 0.45 : (manageMode && p.isHidden ? 0.55 : 1),
+          background: (checked || manageIds.has(p.projectId)) ? `${theme.colors.espresso}14` : undefined,
         }}>
         <Cell w={COL.sno} center>
-          {selectMode
+          {manageMode
+            ? <input type="checkbox" checked={manageIds.has(p.projectId)} readOnly style={{ pointerEvents: 'none' }} />
+            : selectMode
             ? (selectable
                 ? <input type="checkbox" checked={checked} readOnly style={{ pointerEvents: 'none' }} />
                 : <span style={{ fontSize: 9, color: theme.colors.ashLight }} title="You can only group projects you manage">—</span>)
@@ -248,6 +269,26 @@ export default function ProjectListPage({ currentUser, onSelectProject, onOpenTe
             </span>
             {p.isActive === false && <InactiveBadge />}
             {p.isOverdue && <OverdueBadge days={p.overdueDays} />}
+            {p.isHealthy && (
+              <span title="Marked healthy by a superadmin — overdue and delay are not shown" style={{ display: 'inline-flex', color: theme.colors.success, flexShrink: 0 }}>
+                <CheckCircle2 size={12} strokeWidth={2.4} />
+              </span>
+            )}
+            {manageMode && p.isHidden && (
+              <span style={{ fontSize: 9, fontWeight: 700, color: theme.colors.ash, background: theme.colors.greige, border: `1px solid ${theme.colors.border}`, borderRadius: 8, padding: '0 6px', flexShrink: 0 }}>Hidden</span>
+            )}
+            {manageMode && (
+              <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 3, flexShrink: 0 }} onClick={e => e.stopPropagation()}>
+                <IconBtn title={p.isHidden ? 'Unhide this project' : 'Hide this project from everyone'} disabled={flagBusy}
+                  onClick={() => applyFlags({ hidden: !p.isHidden }, [p.projectId])} style={{ width: 22, height: 22 }}>
+                  {p.isHidden ? <Eye size={12} strokeWidth={2} /> : <EyeOff size={12} strokeWidth={2} />}
+                </IconBtn>
+                <IconBtn title={p.isHealthy ? 'Remove the healthy mark' : 'Mark as healthy (green, no overdue / delay shown)'} disabled={flagBusy}
+                  onClick={() => applyFlags({ healthy: !p.isHealthy }, [p.projectId])} style={{ width: 22, height: 22, color: p.isHealthy ? theme.colors.success : undefined }}>
+                  <CheckCircle2 size={12} strokeWidth={2} />
+                </IconBtn>
+              </span>
+            )}
           </div>
           <span style={{ fontSize: 9, color: theme.colors.ashLight }}>
             {p.phaseCount} phase{p.phaseCount !== 1 ? 's' : ''} · {p.memberCount} member{p.memberCount !== 1 ? 's' : ''}
@@ -262,7 +303,8 @@ export default function ProjectListPage({ currentUser, onSelectProject, onOpenTe
 
         <Cell w={COL.dates}>
           {(() => {
-            const d = durationInfo(p.plannedStart, p.plannedEnd, p.status);
+            const d0 = durationInfo(p.plannedStart, p.plannedEnd, p.status);
+            const d = p.isHealthy ? { ...d0, delay: null } : d0;     // a healthy project shows no delay (red line + number)
             const hasDates = p.plannedStart && p.plannedEnd;
             const tip = hasDates ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -301,7 +343,7 @@ export default function ProjectListPage({ currentUser, onSelectProject, onOpenTe
         </Cell>
 
         <Cell w={COL.progress} center>
-          <ProgressBar value={p.progress || 0} />
+          <ProgressBar value={p.progress || 0} healthy={p.isHealthy} />
         </Cell>
 
         <Cell w={COL.status} center style={{ flexDirection: 'column', gap: 2 }}>
@@ -401,10 +443,17 @@ export default function ProjectListPage({ currentUser, onSelectProject, onOpenTe
         <TopbarActions>
           <BtnGhost onClick={onOpenTemplates}>Templates</BtnGhost>
           {/* Toggle grouping (select) mode — pick projects, then create/assign a group. */}
-          <BtnGhost onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
+          <BtnGhost onClick={() => { if (manageMode) exitManage(); selectMode ? exitSelect() : setSelectMode(true); }}
             style={selectMode ? { borderColor: theme.colors.espresso, color: theme.colors.espresso } : undefined}>
             {selectMode ? 'Cancel grouping' : 'Group projects'}
           </BtnGhost>
+          {isAdmin && (
+            <BtnGhost onClick={() => { if (manageMode) exitManage(); else { exitSelect(); setManageMode(true); } }}
+              title="Superadmin: hide projects from everyone, or mark them healthy"
+              style={manageMode ? { borderColor: theme.colors.espresso, color: theme.colors.espresso } : undefined}>
+              {manageMode ? 'Done' : 'Hide / Healthy'}
+            </BtnGhost>
+          )}
           <BtnPrimary onClick={() => setShowCreate(true)}>
             + New Project
           </BtnPrimary>
@@ -449,6 +498,29 @@ export default function ProjectListPage({ currentUser, onSelectProject, onOpenTe
               Ungroup
             </BtnGhost>
           </div>
+        </div>
+      )}
+
+      {/* ── Superadmin bar: select projects, then hide / unhide / mark healthy ── */}
+      {manageMode && (
+        <div role="region" aria-label="Hide and healthy" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '10px 20px', background: `${theme.colors.espresso}0f`, borderBottom: `1px solid ${theme.colors.border}` }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 700, color: theme.colors.onyx, cursor: 'pointer' }}>
+            <input type="checkbox"
+              checked={visibleProjects.length > 0 && visibleProjects.every(p => manageIds.has(p.projectId))}
+              onChange={(e) => setManageIds(e.target.checked ? new Set(visibleProjects.map(p => p.projectId)) : new Set())} />
+            Select all{hasMore ? ` (${visibleProjects.length} loaded)` : ''}
+          </label>
+          <span style={{ fontSize: 12, fontWeight: 700, color: theme.colors.onyx }}>{manageIds.size} selected</span>
+          <span style={{ fontSize: 11, color: theme.colors.ash }}>
+            Hidden projects disappear from every user's list and dashboards (nothing is deleted). Healthy projects show green, with no overdue or delay.
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto', flexWrap: 'wrap' }}>
+            <BtnPrimary onClick={() => applyFlags({ hidden: true }, [...manageIds])} disabled={flagBusy || manageIds.size < 1}>Hide</BtnPrimary>
+            <BtnGhost onClick={() => applyFlags({ hidden: false }, [...manageIds])} disabled={flagBusy || manageIds.size < 1}>Unhide</BtnGhost>
+            <BtnPrimary onClick={() => applyFlags({ healthy: true }, [...manageIds])} disabled={flagBusy || manageIds.size < 1} style={{ background: theme.colors.success }}>Mark healthy</BtnPrimary>
+            <BtnGhost onClick={() => applyFlags({ healthy: false }, [...manageIds])} disabled={flagBusy || manageIds.size < 1}>Clear healthy</BtnGhost>
+          </div>
+          {flagMsg && <div role="alert" style={{ flexBasis: '100%', color: theme.colors.danger, fontSize: 12 }}>{flagMsg}</div>}
         </div>
       )}
 

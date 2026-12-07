@@ -6,6 +6,7 @@ const { blockIfNeeded, isBlocked, isInactive } = require('./dependencyService');
 const { deriveStatus, getActivityStats } = require('./progressService');
 const { getActivityDelayDays, getOverdueDays } = require('./delayService');
 const pmChatService = require('./pmChatService');
+const projectFlags = require('./projectFlagService');
 const { getEffectiveActivityRole } = require('./roleService');
 const dateChangeRequestService = require('./dateChangeRequestService');
 
@@ -204,6 +205,8 @@ async function getActivitiesForPhase(phaseId, userId, isAdmin = false) {
     // (on every read) rather than only on direct write actions.
     audit.recordStatusIfChanged('activity', act.activityId, act.projectId, act.status).catch(() => {});
   }));
+  // A project marked healthy shows no overdue / delay at any level.
+  if (await projectFlags.isHealthy({ phaseId })) for (const act of rows) { act.isOverdue = false; act.overdueDays = 0; act.delayDays = 0; }
   return rows;
 }
 

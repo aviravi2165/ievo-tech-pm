@@ -138,8 +138,8 @@ export const ProgressTrack = styled.div`
 // while still tying to the same buttons/active-tab color used everywhere
 // else, instead of introducing yet another competing hue.
 export const ProgressFill = styled.div`
-  height: 100%; background: ${t(th => th.colors.espresso)};
-  border-radius: 3px; transition: width 0.4s ease;
+  height: 100%; background: ${(props) => (props.healthy ? props.theme.colors.success : props.theme.colors.espresso)};
+  border-radius: 3px; transition: width 0.4s ease, background 0.2s;
   width: ${(props) => Math.min(100, props.value || 0)}%;
 `;
 export const ProgressLabel = styled.span`

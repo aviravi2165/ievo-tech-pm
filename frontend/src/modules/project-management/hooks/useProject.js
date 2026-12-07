@@ -103,7 +103,7 @@ const PAGE_SIZE = 25;
 // search whatever page happened to be loaded already, silently missing
 // matches on projects further down the list. `search` changing resets back
 // to page 1, same as any search-within-a-paginated-list UX.
-export function useProjectList() {
+export function useProjectList(showHidden = false) {
   const [projects, setProjects] = useState([]);
   const [total,    setTotal]    = useState(0);
   const [page,     setPage]     = useState(1);
@@ -115,14 +115,14 @@ export function useProjectList() {
   const fetchPage = useCallback(async (pageNum, searchTerm, append) => {
     (append ? setLoadingMore : setLoading)(true);
     try {
-      const { items, total: t } = await projectApi.list({ page: pageNum, pageSize: PAGE_SIZE, search: searchTerm });
+      const { items, total: t } = await projectApi.list({ page: pageNum, pageSize: PAGE_SIZE, search: searchTerm, ...(showHidden ? { showHidden: 'true' } : {}) });
       setProjects(prev => (append ? [...prev, ...items] : items));
       setTotal(t);
       setPage(pageNum);
       setError(null);
     } catch (err) { setError(err.message); }
     finally { (append ? setLoadingMore : setLoading)(false); }
-  }, []);
+  }, [showHidden]);
 
   useEffect(() => { fetchPage(1, search, false); }, [search, fetchPage]);
 
