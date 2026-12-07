@@ -17,9 +17,10 @@
  *                     phases created so far are removed again (everything below a phase is
  *                     deleted with it), so a failed import leaves the project as it was.
  *
- * An import fills an EMPTY project: a project that already has phases keeps its own weightage
- * budget, which an import could not share fairly. Dependencies between items are not part of the
- * file; they can be added afterwards in the project like any other.
+ * An EMPTY project is filled from the file (the original, simple path in this file). A project that
+ * already has phases is MERGED: the rows are matched to what is there by name, new items are added and,
+ * if asked, matching ones are updated — that logic lives in projectImportMergeService. Dependencies
+ * between items are not part of the file; they can be added afterwards in the project like any other.
  */
 
 const ExcelJS = require('exceljs');
@@ -255,7 +256,7 @@ async function lookupUsers(emails) {
 }
 
 /** Everything that can be checked without writing: structure, dates, weights, people, project state. */
-async function analyse(projectId, buffer) {
+async function analyse(projectId, buffer, opts = {}) {
   const { rows, problems } = await readRows(buffer);
   const phases = buildTree(rows, problems);
 
@@ -266,7 +267,6 @@ async function analyse(projectId, buffer) {
   if (proj.isActive === false) throw httpError(409, 'This project is inactive — reactivate it before importing.');
   const existing = (await pool.request().input('id', sql.Int, projectId)
     .query(`SELECT COUNT(*) AS n FROM pm_phases WHERE project_id=@id AND is_deleted=0 AND is_active=1`)).recordset[0].n;
-  if (existing > 0) throw httpError(409, `This project already has ${existing} phase${existing === 1 ? '' : 's'}. An Excel import fills an empty project — remove the existing phases first, or import into a new project.`);
 
   const activities = phases.flatMap(p => p.activities);
   const tasks = activities.flatMap(a => a.tasks);
@@ -274,6 +274,12 @@ async function analyse(projectId, buffer) {
   if (phases.length > LIMITS.phases) problems.push({ row: 2, column: 'Phase *', message: `More than ${LIMITS.phases} phases in one import.` });
   if (activities.length > LIMITS.activities) problems.push({ row: 2, column: 'Activity *', message: `More than ${LIMITS.activities} activities in one import.` });
   if (tasks.length > LIMITS.tasks) problems.push({ row: 2, column: 'Task', message: `More than ${LIMITS.tasks} tasks in one import.` });
+
+  // The project already has phases: merge the file into it instead (see projectImportMergeService).
+  if (existing > 0) {
+    const counts = { phases: phases.length, activities: activities.length, tasks: tasks.length };
+    return require('./projectImportMergeService').analyseMerge(projectId, { phases, problems, proj, counts }, opts);
+  }
 
   // Weights, per sibling group.
   if (phases.length) resolveWeights(phases, 'Phase', problems);
@@ -330,9 +336,12 @@ async function analyse(projectId, buffer) {
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
-async function previewImport(projectId, buffer) {
-  const { phases, problems, counts } = await analyse(projectId, buffer);
+async function previewImport(projectId, buffer, opts = {}) {
+  const analysed = await analyse(projectId, buffer, opts);
+  if (analysed.mode === 'merge') return require('./projectImportMergeService').previewMerge(analysed);
+  const { phases, problems, counts } = analysed;
   return {
+    mode: 'create',
     ok: problems.length === 0,
     counts,
     problems: problems.slice(0, 100),
@@ -364,9 +373,13 @@ async function removePhases(phaseIds) {
   }
 }
 
-async function runImport(projectId, userId, buffer) {
-  const { phases, problems, counts } = await analyse(projectId, buffer);
+async function runImport(projectId, userId, buffer, opts = {}) {
+  const analysed = await analyse(projectId, buffer, opts);
+  const { problems } = analysed;
   if (problems.length) throw httpError(400, `The file has ${problems.length} problem${problems.length === 1 ? '' : 's'}. Fix them and upload again.`, { problems: problems.slice(0, 100) });
+
+  if (analysed.mode === 'merge') return require('./projectImportMergeService').runMerge(projectId, userId, analysed);
+  const { phases, counts } = analysed;
 
   const createdPhaseIds = [];
   try {
@@ -473,4 +486,7 @@ async function buildTemplateWorkbook(startIso) {
   return wb;
 }
 
-module.exports = { previewImport, runImport, buildTemplateWorkbook, COLUMNS };
+module.exports = {
+  previewImport, runImport, buildTemplateWorkbook, COLUMNS, SHEET, PRIORITIES, STATUS_ALIASES,
+  INTERNALS: { lookupUsers, EMAIL_RE },      // shared with projectImportMergeService
+};

@@ -298,13 +298,18 @@ export const userApi = {
 // Excel import — fills an empty project's phases/activities/tasks from a spreadsheet.
 export const importApi = {
   downloadFormat: (projectId) => saveBlob(`/api/projects/${projectId}/import/template`, 'Specula project import format.xlsx'),
-  // preview checks the file and writes nothing; run creates the structure.
-  preview: (projectId, file) => postFile(`/api/projects/${projectId}/import/preview`, file),
-  run:     (projectId, file) => postFile(`/api/projects/${projectId}/import`, file),
+  // The project as it is now, in the import format: edit it in Excel and upload it again to update the project.
+  downloadCurrent: (projectId) => saveBlob(`/api/projects/${projectId}/import/current`, 'Specula project - current.xlsx'),
+  // preview checks the file and writes nothing; run creates / updates. A project that already has phases is merged
+  // into: update=false adds only what is new, update=true also updates the items that match by name.
+  preview: (projectId, file, update = false) => postFile(`/api/projects/${projectId}/import/preview`, file, update),
+  run:     (projectId, file, update = false) => postFile(`/api/projects/${projectId}/import`, file, update),
 };
 
-function postFile(url, file) {
+function postFile(url, file, update = false) {
   const form = new FormData();
+  form.append('update', update ? 'true' : 'false');   // text fields before the file
   form.append('file', file);
-  return axiosInstance.post(url, form, { headers: { 'Content-Type': 'multipart/form-data' } }).then(r => r.data);
+  // A big file creates hundreds of rows one by one, which takes far longer than the app's usual 15 s request limit.
+  return axiosInstance.post(url, form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 10 * 60 * 1000 }).then(r => r.data);
 }

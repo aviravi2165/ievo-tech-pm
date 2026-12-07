@@ -407,11 +407,10 @@ export default function ProjectDetailPage({ projectId, onBack, currentUser }) {
                   </span>
                 ) : <span />}
                 <div style={{ display:'flex', gap:8, alignItems:'center', flexWrap:'wrap' }}>
-                {phases.length === 0 && (
-                  <BtnGhost onClick={() => setShowImport(true)} title="Create phases, activities and tasks from an Excel file">
-                    <FileSpreadsheet size={13} style={{ verticalAlign:'-2px', marginRight:5 }} />Import from Excel
-                  </BtnGhost>
-                )}
+                <BtnGhost onClick={() => setShowImport(true)}
+                  title={phases.length === 0 ? 'Create phases, activities and tasks from an Excel file' : 'Add to this project, or update it, from an Excel file'}>
+                  <FileSpreadsheet size={13} style={{ verticalAlign:'-2px', marginRight:5 }} />{phases.length === 0 ? 'Import from Excel' : 'Update from Excel'}
+                </BtnGhost>
                 <BtnPrimary onClick={() => setShowAddPhase(v => !v)}
                   disabled={!showAddPhase && projectWeightageLocked}
                   title={(!showAddPhase && projectWeightageLocked) ? "This project's 100% phase weightage is already allocated" : undefined}>
@@ -595,7 +594,7 @@ export default function ProjectDetailPage({ projectId, onBack, currentUser }) {
       <DateChangeRequestModal onApplied={refetch} />
 
       {showImport && (
-        <ImportExcelModal projectId={projectId} onClose={() => setShowImport(false)} onImported={refetch} />
+        <ImportExcelModal projectId={projectId} hasPhases={phases.length > 0} onClose={() => setShowImport(false)} onImported={refetch} />
       )}
 
       {showEditProject && (
