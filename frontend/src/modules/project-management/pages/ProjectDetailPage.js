@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useTheme } from '@emotion/react';
-import { ChevronLeft, LayoutGrid, RotateCcw, Pencil, Trash2, FileSpreadsheet } from 'lucide-react';
+import { ChevronLeft, LayoutGrid, RotateCcw, Pencil, Trash2, FileSpreadsheet, CheckCircle2, EyeOff } from 'lucide-react';
 import ImportExcelModal from '../components/ImportExcelModal';
 import StatusBadge, { InactiveBadge } from '../components/StatusBadge';
 import EmptyStateHint from '../components/EmptyStateHint';
@@ -283,11 +283,23 @@ export default function ProjectDetailPage({ projectId, onBack, currentUser }) {
 
         <div style={{ display:'flex', alignItems:'center', gap:12, flexShrink:0 }}>
           <div style={{ minWidth:160 }}>
-            <ProgressBar value={project.progress || 0} />
+            <ProgressBar value={project.progress || 0} healthy={project.isHealthy} />
           </div>
           <DelayBadge days={project.delayDays} label="Delayed by" />
           <div style={{ display:'flex', flexDirection:'column', alignItems:'center', gap:2 }}>
             <StatusBadge status={project.status} />
+            {project.isHealthy && (
+              <span title="A superadmin marked this project as healthy, so overdue and delay are not shown. Tasks and real progress are unchanged."
+                style={{ display:'inline-flex', alignItems:'center', gap:3, fontSize:10, fontWeight:700, color:theme.colors.success }}>
+                <CheckCircle2 size={11} strokeWidth={2.4} /> Marked healthy
+              </span>
+            )}
+            {project.isHidden && (
+              <span title="Hidden from project lists and dashboards. Only reachable by link; a superadmin can unhide it."
+                style={{ display:'inline-flex', alignItems:'center', gap:3, fontSize:10, fontWeight:700, color:theme.colors.ash }}>
+                <EyeOff size={11} strokeWidth={2.4} /> Hidden
+              </span>
+            )}
             <EmptyStateHint emptyState={project.emptyState} theme={theme} />
           </div>
           {isProjectInactive && <InactiveBadge />}

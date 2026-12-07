@@ -3,6 +3,7 @@
 const { getPool, withTransaction, sql } = require('../../../config/db');
 const audit = require('./auditService');
 const taskProofs = require('./taskProofService');
+const projectFlags = require('./projectFlagService');
 const { resolveUnblocked, blockIfNeeded, isBlocked, isInactive, reevaluateDependents } = require('./dependencyService');
 const { getActivityProgress, getPhaseProgress, deriveStatus, getActivityHasActiveWork, getPhaseHasActiveWork } = require('./progressService');
 const { getEffectiveActivityRole } = require('./roleService');
@@ -168,6 +169,7 @@ async function getTasksForActivity(activityId, userId) {
       ORDER BY t.is_active DESC, t.created_at
     `);
 
+  const healthy = await projectFlags.isHealthy({ activityId });   // marked healthy: no task reads as overdue
   return result.recordset.map(r => {
     // Cascade blocking: a task under a Blocked Activity or Phase reads as
     // Blocked too, until that ancestor's own dependency resolves — same rule
@@ -189,6 +191,7 @@ async function getTasksForActivity(activityId, userId) {
       dependsOn:   parseIdList(r.dependsOn),
       status:      cascadeBlocked ? 'Blocked' : r.status,
       isActive:    !cascadeInactive,
+      ...(healthy ? { isOverdue: false } : {}),
     };
   });
 }
@@ -1102,6 +1105,7 @@ async function getMyActiveTasks(userId) {
 
 async function getMyProjectsOverdueAndBlockedTasks(userId) {
   const pool = await getPool();
+  const fl = await projectFlags.sqlFlags('pr');
   const result = await pool.request()
     .input('userId', sql.UniqueIdentifier, userId)
     .query(`
@@ -1117,16 +1121,17 @@ async function getMyProjectsOverdueAndBlockedTasks(userId) {
         ph.name          AS phaseName,
         pr.project_id    AS projectId,
         pr.name          AS projectName,
-        CAST(CASE WHEN t.due_date < CAST(GETDATE() AS DATE) AND t.status <> 'Complete'
+        CAST(CASE WHEN t.due_date < CAST(GETDATE() AS DATE) AND t.status <> 'Complete' AND ${fl.healthy} = 0
              THEN 1 ELSE 0 END AS BIT) AS isOverdue
       FROM pm_tasks t
       INNER JOIN pm_activities a  ON a.activity_id  = t.activity_id  AND a.is_deleted  = 0
       INNER JOIN pm_phases     ph ON ph.phase_id     = a.phase_id    AND ph.is_deleted = 0
       INNER JOIN pm_projects   pr ON pr.project_id   = ph.project_id AND pr.is_deleted = 0
       WHERE t.is_deleted = 0 AND t.is_active = 1
+        AND ${fl.hidden} = 0
         AND (
           t.status = 'Blocked'
-          OR (t.due_date < CAST(GETDATE() AS DATE) AND t.status <> 'Complete')
+          OR (t.due_date < CAST(GETDATE() AS DATE) AND t.status <> 'Complete' AND ${fl.healthy} = 0)
         )
         AND pr.project_id IN (
           SELECT pm.project_id FROM pm_members pm WHERE pm.user_id = @userId
@@ -1159,6 +1164,7 @@ async function getMyProjectsOverdueAndBlockedTasks(userId) {
 
 async function getOrgOverdueAndBlockedTasks() {
   const pool = await getPool();
+  const fl = await projectFlags.sqlFlags('pr');
   const result = await pool.request()
     .query(`
       SELECT TOP (100)
@@ -1173,16 +1179,17 @@ async function getOrgOverdueAndBlockedTasks() {
         ph.name          AS phaseName,
         pr.project_id    AS projectId,
         pr.name          AS projectName,
-        CAST(CASE WHEN t.due_date < CAST(GETDATE() AS DATE) AND t.status <> 'Complete'
+        CAST(CASE WHEN t.due_date < CAST(GETDATE() AS DATE) AND t.status <> 'Complete' AND ${fl.healthy} = 0
              THEN 1 ELSE 0 END AS BIT) AS isOverdue
       FROM pm_tasks t
       INNER JOIN pm_activities a  ON a.activity_id  = t.activity_id  AND a.is_deleted  = 0
       INNER JOIN pm_phases     ph ON ph.phase_id     = a.phase_id    AND ph.is_deleted = 0
       INNER JOIN pm_projects   pr ON pr.project_id   = ph.project_id AND pr.is_deleted = 0
       WHERE t.is_deleted = 0 AND t.is_active = 1
+        AND ${fl.hidden} = 0
         AND (
           t.status = 'Blocked'
-          OR (t.due_date < CAST(GETDATE() AS DATE) AND t.status <> 'Complete')
+          OR (t.due_date < CAST(GETDATE() AS DATE) AND t.status <> 'Complete' AND ${fl.healthy} = 0)
         )
       ORDER BY
         CASE WHEN t.status = 'Blocked' THEN 0 ELSE 1 END,

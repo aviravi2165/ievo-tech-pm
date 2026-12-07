@@ -13,6 +13,8 @@ router.use(authenticate);
 router.get('/',      ctrl.list);
 router.post('/',     ctrl.create);
 router.get('/:id',   ctrl.get);
+// Superadmin only: hide / unhide and mark healthy on one or many projects. Placed before '/:id' so "flags" is not read as an id.
+router.patch('/flags', requireAdmin, ctrl.setFlags);
 router.patch('/:id',  setProjectId, requireRole('Manager'), ctrl.update);
 router.delete('/:id', setProjectId, requireRole('Manager'), ctrl.remove);
 router.post('/:id/reactivate', setProjectId, requireRole('Manager'), ctrl.reactivate);

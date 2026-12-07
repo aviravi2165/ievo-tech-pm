@@ -19,6 +19,8 @@ export const projectApi = {
   // task actually finished instead of its due date.
   getTaskCompletions: (id)           => axiosInstance.get(`${BASE}/${id}/task-completions`).then(r => r.data),
   getPhases:         (id)            => axiosInstance.get(`${BASE}/${id}/phases`).then(r => r.data),
+  // Superadmin only: hide / unhide and/or mark healthy / clear it, on many projects. change = { hidden?, healthy? }
+  setFlags:          (projectIds, change) => axiosInstance.patch(`${BASE}/flags`, { projectIds, ...change }).then(r => r.data),
   createPhase:       (id, body)      => axiosInstance.post(`${BASE}/${id}/phases`, body).then(r => r.data),
   // Flat member list (used internally by ProjectDetailPage header/sidebar)
   getMembers:        (id)            => axiosInstance.get(`${BASE}/${id}/members`).then(r => r.data),
