@@ -34,6 +34,7 @@ router.post('/activity-insights/run-now', requireAdmin, ctrl.runActivityInsights
 const importCtrl = require('../controllers/projectImportController');
 const { importUpload } = require('../middleware/importUpload');
 router.get('/:id/import/template',  setProjectId, requireRole('Manager'), importCtrl.template);
+router.get('/:id/import/current',   setProjectId, requireRole('Manager'), importCtrl.current);
 router.post('/:id/import/preview',  setProjectId, requireRole('Manager'), importUpload, importCtrl.preview);
 router.post('/:id/import',          setProjectId, requireRole('Manager'), importUpload, importCtrl.run);
 
