@@ -20,6 +20,7 @@
     "express-rate-limit": "^7.5.0",
     "jsdom": "^25.0.1",
     "jsonwebtoken": "^9.0.2",
+    "msnodesqlv8": "^6.3.1",
     "mssql": "^11.0.1",
     "multer": "^1.4.5-lts.1",
     "node-cron": "^3.0.3",
@@ -29,5 +30,8 @@
     "sanitize-html": "^2.18.1",
     "socket.io": "^4.8.1",
     "uuid": "^11.0.5"
+  },
+  "allowScripts": {
+    "msnodesqlv8@6.3.1": true
   }
 }
