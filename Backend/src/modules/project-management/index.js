@@ -17,8 +17,10 @@ const dateChangeRequestRoutes = require('./routes/dateChangeRequestRoutes');
 const attendanceRoutes = require('./routes/attendanceRoutes');
 const meetingAttendanceRoutes = require('./routes/meetingAttendanceRoutes');
 const budgetRoutes = require('./routes/budgetRoutes');
+const dailyDigestRoutes = require('./routes/dailyDigestRoutes');
 const { initPmSocket, closePmSocket } = require('./socket/socketHandler');
 const { startActivityInsightsCron } = require('./cron/activityInsightsCron');
+const { startDailyDigestCron } = require('./cron/dailyDigestCron');
 
 function register(app) {
   app.use('/api/projects',   projectRoutes);
@@ -45,6 +47,7 @@ function register(app) {
   // meeting (title + date), not just a bare date.
   app.use('/api', meetingAttendanceRoutes);
   app.use('/api', budgetRoutes);
+  app.use('/api', dailyDigestRoutes);
 }
 
 /**
@@ -63,6 +66,7 @@ function initRealtime() {
  */
 function initCron() {
   startActivityInsightsCron();
+  startDailyDigestCron();
 }
 
 module.exports = { register, initRealtime, initCron };
