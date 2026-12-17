@@ -18,6 +18,7 @@
 
 const { getPool, withTransaction, sql } = require('../../../config/db');
 const { notifySubmission } = require('./timesheetEmail');
+const { flagsSupported } = require('../../project-management/services/projectFlagService');
 
 function httpError(status, message) { const e = new Error(message); e.statusCode = status; return e; }
 
@@ -88,9 +89,14 @@ function validateEntries(entries, mondayUtc) {
 // existing masters so a newly added department/project appears automatically. ──
 async function getFormMeta() {
   const pool = await getPool();
+  // Superadmin-hidden projects (migrate_pm_project_flags.sql) are left out of
+  // every list/dashboard app-wide — same here. Before that migration has run
+  // on a given database, is_hidden doesn't exist yet, so this degrades to
+  // "nothing is hidden" rather than erroring.
+  const hiddenClause = (await flagsSupported()) ? 'AND is_hidden = 0' : '';
   const [depts, projects] = await Promise.all([
     pool.request().query(`SELECT dept_id AS deptId, dept_name AS deptName FROM dept_master WHERE is_active = 1 ORDER BY dept_name`),
-    pool.request().query(`SELECT project_id AS projectId, name AS projectName FROM pm_projects WHERE is_deleted = 0 ORDER BY name`),
+    pool.request().query(`SELECT project_id AS projectId, name AS projectName FROM pm_projects WHERE is_deleted = 0 ${hiddenClause} ORDER BY name`),
   ]);
   return { departments: depts.recordset, projects: projects.recordset, hourOptions: VALID_HOURS };
 }
