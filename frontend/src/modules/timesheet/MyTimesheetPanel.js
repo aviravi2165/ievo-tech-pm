@@ -1,0 +1,305 @@
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useTheme } from '@emotion/react';
+import { Plus, ChevronLeft, ChevronRight, CheckCircle2 } from 'lucide-react';
+import { timesheetApi } from './api/timesheetApi';
+import { apiErrorMessage } from '../project-management/hooks/toastStore';
+import { Btn, BtnPrimary, BtnGhost, Empty } from '../project-management/styles/shared.styles';
+import { DAY_LABELS, weekStartIso, addDays, dateForDay, fmtRange, fmtDayHeading, toIso } from './utils/week';
+
+let rowSeq = 0;
+const newRow = (day) => ({ localId: `r${++rowSeq}`, day, projectId: '', taskDescription: '', hours: '' });
+const defaultRows = () => [0, 1, 2, 3, 4, 5].map(newRow);
+
+function input(theme, extra) {
+  return {
+    width: '100%', background: theme.colors.mid, border: `1px solid ${theme.colors.border}`,
+    borderRadius: theme.radius.sm, padding: '7px 9px', fontSize: 12.5, color: theme.colors.onyx,
+    outline: 'none', fontFamily: 'inherit', ...extra,
+  };
+}
+
+function StatusPill({ status, theme }) {
+  const isSubmitted = status === 'submitted';
+  const color = isSubmitted ? theme.colors.success : theme.colors.copper;
+  return (
+    <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.03em', color, background: `${color}1a`, borderRadius: 10, padding: '2px 8px' }}>
+      {isSubmitted ? 'Submitted' : 'Draft'}
+    </span>
+  );
+}
+
+export default function MyTimesheetPanel({ currentUser }) {
+  const theme = useTheme();
+
+  const [meta, setMeta] = useState(null);
+  const [metaError, setMetaError] = useState('');
+
+  const [weekStart, setWeekStart] = useState(() => weekStartIso(toIso(new Date())));
+  const [employeeName, setEmployeeName] = useState(() => currentUser?.displayName || [currentUser?.firstName, currentUser?.lastName].filter(Boolean).join(' ') || '');
+  const [deptId, setDeptId] = useState('');
+  const [rows, setRows] = useState(defaultRows);
+  const [status, setStatus] = useState(null); // null = no record yet, else 'draft' | 'submitted'
+  const [submittedAt, setSubmittedAt] = useState(null);
+
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false); // 'draft' | 'submit' | false
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const [history, setHistory] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  useEffect(() => {
+    timesheetApi.getMeta()
+      .then(setMeta)
+      .catch(err => setMetaError(apiErrorMessage(err, 'Failed to load departments/projects.')));
+  }, []);
+
+  const loadHistory = useCallback(() => {
+    setHistoryLoading(true);
+    timesheetApi.getHistory().then(setHistory).catch(() => {}).finally(() => setHistoryLoading(false));
+  }, []);
+  useEffect(() => { loadHistory(); }, [loadHistory]);
+
+  const loadWeek = useCallback((ws) => {
+    setLoading(true); setError(''); setNotice('');
+    timesheetApi.getMine(ws)
+      .then(week => {
+        if (week) {
+          setEmployeeName(week.employeeName);
+          setDeptId(String(week.deptId));
+          setStatus(week.status);
+          setSubmittedAt(week.submittedAt);
+          const byDay = new Map();
+          week.entries.forEach(e => {
+            const dayIdx = Math.round((new Date(e.entryDate) - new Date(ws)) / 86400000);
+            const list = byDay.get(dayIdx) || [];
+            list.push({ localId: `r${++rowSeq}`, day: dayIdx, projectId: String(e.projectId), taskDescription: e.taskDescription, hours: String(e.hours) });
+            byDay.set(dayIdx, list);
+          });
+          const loaded = [];
+          for (let d = 0; d <= 5; d++) loaded.push(...(byDay.get(d) || []));
+          setRows(loaded.length ? loaded : defaultRows());
+        } else {
+          setStatus(null);
+          setSubmittedAt(null);
+          setRows(defaultRows());
+        }
+      })
+      .catch(err => setError(apiErrorMessage(err, 'Failed to load this week.')))
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => { loadWeek(weekStart); }, [weekStart, loadWeek]);
+
+  const weekEnd = useMemo(() => addDays(weekStart, 5), [weekStart]);
+  const isLocked = status === 'submitted';
+
+  const updateRow = (localId, patch) => setRows(rs => rs.map(r => (r.localId === localId ? { ...r, ...patch } : r)));
+  const addRowForDay = (day) => setRows(rs => [...rs, newRow(day)]);
+
+  const dayGroups = useMemo(() => [0, 1, 2, 3, 4, 5].map(d => ({ day: d, rows: rows.filter(r => r.day === d) })), [rows]);
+  const activeRows = useMemo(() => rows.filter(r => r.projectId && r.hours), [rows]);
+
+  const totals = useMemo(() => {
+    const byDay = {};
+    const byProject = {};
+    let week = 0;
+    for (const r of activeRows) {
+      const h = Number(r.hours) || 0;
+      week += h;
+      byDay[r.day] = (byDay[r.day] || 0) + h;
+      const pname = meta?.projects.find(p => String(p.projectId) === String(r.projectId))?.projectName || '—';
+      byProject[pname] = (byProject[pname] || 0) + h;
+    }
+    return { week, byDay, byProject };
+  }, [activeRows, meta]);
+
+  const buildPayload = () => ({
+    employeeName: employeeName.trim(),
+    deptId: deptId ? parseInt(deptId, 10) : null,
+    weekStartDate: weekStart,
+    entries: activeRows.map(r => ({
+      date: dateForDay(weekStart, r.day),
+      projectId: parseInt(r.projectId, 10),
+      taskDescription: r.taskDescription.trim(),
+      hours: parseInt(r.hours, 10),
+    })),
+  });
+
+  const validateBeforeSave = () => {
+    if (!employeeName.trim()) return 'Please enter your name.';
+    if (!deptId) return 'Please select a department.';
+    if (activeRows.length === 0) return 'Add at least one entry with a project and time spent.';
+    for (const r of activeRows) {
+      if (!r.taskDescription.trim()) return 'Every entry with a project needs a task/activity description.';
+    }
+    return '';
+  };
+
+  const doSave = async (submitFinal) => {
+    const v = validateBeforeSave();
+    if (v) { setError(v); setNotice(''); return; }
+    setError(''); setNotice('');
+    setSaving(submitFinal ? 'submit' : 'draft');
+    try {
+      const result = submitFinal ? await timesheetApi.submit(buildPayload()) : await timesheetApi.saveDraft(buildPayload());
+      setStatus(result.status);
+      setSubmittedAt(result.submittedAt);
+      setNotice(submitFinal ? 'Weekly timesheet submitted.' : 'Saved as draft.');
+      loadHistory();
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Failed to save this timesheet.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (metaError) return <div style={{ padding: 24, color: theme.colors.danger, fontSize: 13 }}>{metaError}</div>;
+  if (!meta) return <div style={{ padding: 24, color: theme.colors.ash, fontSize: 13 }}>Loading…</div>;
+
+  return (
+    <div style={{ height: '100%', overflowY: 'auto', padding: '22px 26px', background: theme.colors.greige }}>
+      {/* Employee details */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-end', marginBottom: 18 }}>
+        <div style={{ minWidth: 200 }}>
+          <div style={{ fontSize: 10.5, color: theme.colors.ash, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: 5 }}>Employee Name</div>
+          <input value={employeeName} onChange={e => setEmployeeName(e.target.value)} placeholder="Your full name" disabled={isLocked} style={input(theme)} />
+        </div>
+        <div style={{ minWidth: 180 }}>
+          <div style={{ fontSize: 10.5, color: theme.colors.ash, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: 5 }}>Department</div>
+          <select value={deptId} onChange={e => setDeptId(e.target.value)} disabled={isLocked} style={input(theme)}>
+            <option value="">Select…</option>
+            {meta.departments.map(d => <option key={d.deptId} value={d.deptId}>{d.deptName}</option>)}
+          </select>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto' }}>
+          <Btn as="button" type="button" onClick={() => setWeekStart(ws => weekStartIso(addDays(ws, -7)))}
+            style={{ background: theme.colors.white, border: `1px solid ${theme.colors.border}`, padding: '6px 8px', display: 'flex' }}>
+            <ChevronLeft size={14} />
+          </Btn>
+          <div style={{ textAlign: 'center' }}>
+            <div style={{ fontFamily: theme.font.display, fontSize: 14, fontWeight: 800, color: theme.colors.onyx }}>{fmtRange(weekStart, weekEnd)}</div>
+            <input type="date" value={weekStart} onChange={e => setWeekStart(weekStartIso(e.target.value))}
+              style={{ ...input(theme, { padding: '3px 6px', fontSize: 10.5 }), width: 130 }} />
+          </div>
+          <Btn as="button" type="button" onClick={() => setWeekStart(ws => weekStartIso(addDays(ws, 7)))}
+            style={{ background: theme.colors.white, border: `1px solid ${theme.colors.border}`, padding: '6px 8px', display: 'flex' }}>
+            <ChevronRight size={14} />
+          </Btn>
+          {status && <StatusPill status={status} theme={theme} />}
+        </div>
+      </div>
+
+      {isLocked && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: `${theme.colors.success}14`, border: `1px solid ${theme.colors.success}44`, borderRadius: theme.radius.sm, padding: '8px 12px', marginBottom: 14, fontSize: 12, color: theme.colors.success }}>
+          <CheckCircle2 size={15} />
+          Submitted{submittedAt ? ` on ${new Date(submittedAt).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''} — this week is locked from further edits.
+        </div>
+      )}
+
+      {loading ? (
+        <div style={{ color: theme.colors.ash, fontSize: 13, padding: 20 }}>Loading week…</div>
+      ) : (
+        <>
+          {/* Entries — one card per day, date fixed (not a picker); multiple
+              projects on the same day go in that day's own card instead of
+              reassigning a row to a different day. */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginBottom: 18 }}>
+            {dayGroups.map(({ day, rows: dayRows }) => (
+              <div key={day} style={{ background: theme.colors.white, border: `1px solid ${theme.colors.border}`, borderRadius: theme.radius.lg, padding: '16px 18px 14px' }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: theme.colors.onyx, marginBottom: 12 }}>
+                  {fmtDayHeading(weekStart, day)}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {dayRows.map(r => (
+                    <div key={r.localId} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                      <div style={{ flex: '2 1 200px' }}>
+                        <select value={r.projectId} disabled={isLocked} onChange={e => updateRow(r.localId, { projectId: e.target.value })} style={input(theme)}>
+                          <option value="">Select project…</option>
+                          {meta.projects.map(p => <option key={p.projectId} value={p.projectId}>{p.projectName}</option>)}
+                        </select>
+                      </div>
+                      <div style={{ flex: '3 1 240px' }}>
+                        <textarea value={r.taskDescription} disabled={isLocked} onChange={e => updateRow(r.localId, { taskDescription: e.target.value })} placeholder="What did you work on?" rows={3} style={input(theme, { resize: 'vertical', minHeight: 70, fontFamily: 'inherit' })} />
+                      </div>
+                      <div style={{ flex: '1 1 130px' }}>
+                        <select value={r.hours} disabled={isLocked} onChange={e => updateRow(r.localId, { hours: e.target.value })} style={input(theme)}>
+                          <option value="">Time spent…</option>
+                          {meta.hourOptions.map(h => <option key={h} value={h}>{h} Hour{h > 1 ? 's' : ''}</option>)}
+                        </select>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {!isLocked && (
+                  <BtnGhost type="button" onClick={() => addRowForDay(day)} style={{ marginTop: 12, display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, padding: '6px 12px' }}>
+                    <Plus size={13} /> Add another project for this day
+                  </BtnGhost>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Totals */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, marginBottom: 18 }}>
+            <div style={{ background: theme.colors.white, border: `1px solid ${theme.colors.border}`, borderRadius: theme.radius.sm, padding: '10px 16px' }}>
+              <div style={{ fontSize: 10, color: theme.colors.ash, textTransform: 'uppercase', letterSpacing: '.04em', fontWeight: 700 }}>Total this week</div>
+              <div style={{ fontFamily: theme.font.display, fontSize: 20, fontWeight: 800, color: theme.colors.onyx }}>{totals.week}h</div>
+            </div>
+            <div style={{ background: theme.colors.white, border: `1px solid ${theme.colors.border}`, borderRadius: theme.radius.sm, padding: '10px 16px', flex: 1, minWidth: 220 }}>
+              <div style={{ fontSize: 10, color: theme.colors.ash, textTransform: 'uppercase', letterSpacing: '.04em', fontWeight: 700, marginBottom: 4 }}>By day</div>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 11.5, color: theme.colors.onyx }}>
+                {DAY_LABELS.map((d, i) => <span key={d}>{d.slice(0, 3)}: <strong>{totals.byDay[i] || 0}h</strong></span>)}
+              </div>
+            </div>
+            <div style={{ background: theme.colors.white, border: `1px solid ${theme.colors.border}`, borderRadius: theme.radius.sm, padding: '10px 16px', flex: 1, minWidth: 220 }}>
+              <div style={{ fontSize: 10, color: theme.colors.ash, textTransform: 'uppercase', letterSpacing: '.04em', fontWeight: 700, marginBottom: 4 }}>By project</div>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 11.5, color: theme.colors.onyx }}>
+                {Object.keys(totals.byProject).length === 0
+                  ? <span style={{ color: theme.colors.ashLight }}>No entries yet</span>
+                  : Object.entries(totals.byProject).map(([name, h]) => <span key={name}>{name}: <strong>{h}h</strong></span>)}
+              </div>
+            </div>
+          </div>
+
+          {error && <div style={{ color: theme.colors.danger, fontSize: 12.5, marginBottom: 10 }}>{error}</div>}
+          {notice && <div style={{ color: theme.colors.success, fontSize: 12.5, marginBottom: 10 }}>{notice}</div>}
+
+          {!isLocked && (
+            <div style={{ display: 'flex', gap: 10, marginBottom: 28 }}>
+              <BtnGhost type="button" disabled={!!saving} onClick={() => doSave(false)}>{saving === 'draft' ? 'Saving…' : 'Save as Draft'}</BtnGhost>
+              <BtnPrimary type="button" disabled={!!saving} onClick={() => doSave(true)}>{saving === 'submit' ? 'Submitting…' : 'Submit Weekly Timesheet'}</BtnPrimary>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* History */}
+      <div style={{ fontSize: 11, fontWeight: 700, color: theme.colors.ash, textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: 10 }}>
+        Your past weeks
+      </div>
+      {historyLoading ? (
+        <div style={{ color: theme.colors.ash, fontSize: 12.5 }}>Loading…</div>
+      ) : history.length === 0 ? (
+        <Empty style={{ padding: '30px 20px' }}>No timesheets saved yet.</Empty>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {history.map(h => (
+            <button key={h.timesheetId} type="button" onClick={() => setWeekStart(h.weekStartDate)}
+              style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, textAlign: 'left',
+                background: theme.colors.white, border: `1px solid ${h.weekStartDate === weekStart ? theme.colors.espresso : theme.colors.border}`,
+                borderRadius: theme.radius.sm, padding: '9px 14px', cursor: 'pointer', fontFamily: 'inherit',
+              }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: theme.colors.onyx }}>{fmtRange(h.weekStartDate, h.weekEndDate)}</span>
+              <span style={{ fontSize: 12, color: theme.colors.ash }}>{h.totalHours}h</span>
+              <StatusPill status={h.status} theme={theme} />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
