@@ -2,6 +2,7 @@ import ProjectManagementModule from '../../modules/project-management/ProjectMan
 import DashboardModule from '../../modules/dashboard/DashboardModule';
 import ApprovalsModule from '../../modules/approvals/ApprovalsModule';
 import AILearningModule from '../../modules/ai-learning/AILearningModule';
+import TimesheetModule from '../../modules/timesheet/TimesheetModule';
 import DPRModule from '../../modules/dpr/DPRModule';
 // DPRModule import intentionally unused — DPR is back to coming-soon (see
 // below); the component file itself is untouched, just not wired in.
@@ -61,6 +62,15 @@ export const ERP_MODULES = [
     status: 'active',
     path: '/ai-learning',
     component: AILearningModule,
+  },
+  {
+    id: 'timesheet',
+    label: 'Timesheet',
+    shortLabel: 'Timesheet',
+    description: 'Weekly effort tracking — project-wise time allocation & resource utilization',
+    status: 'active',
+    path: '/timesheet',
+    component: TimesheetModule,
   },
   {
     id: 'analytics',

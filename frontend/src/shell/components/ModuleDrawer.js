@@ -86,6 +86,14 @@ function ModuleIconSvg({ id }) {
           <path d="M9.5 9.5l1.5 1.5 3-3" />
         </svg>
       );
+    case 'timesheet':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="13" r="8" />
+          <path d="M12 9v4l3 2" />
+          <path d="M9 2h6" />
+        </svg>
+      );
     default:
       return (
         <svg {...common}>

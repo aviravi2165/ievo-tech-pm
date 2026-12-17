@@ -10,6 +10,8 @@ import AppShell from './shell/AppShell';
 import PublicAIStoryPage from './modules/ai-learning/PublicAIStoryPage';
 import PublicAITechPage from './modules/ai-learning/PublicAITechPage';
 import PublicAIFeedPage from './modules/ai-learning/PublicAIFeedPage';
+import PublicTimesheetPage from './modules/timesheet/PublicTimesheetPage';
+import { TIMESHEET_FORM_PATH } from './modules/timesheet/api/timesheetApi';
 
 /**
  * Inner component — reads from AuthContext.
@@ -94,6 +96,8 @@ export default function App() {
         <Route path="/ai-tech" element={<PublicAITechPage />} />
         <Route path={FEED_PATH} element={<PublicAIFeedPage />} />
         <Route path="/ai-feed" element={<Navigate to={FEED_PATH} replace />} />
+        {/* Public — no login: the open Timesheet submission form. */}
+        <Route path={TIMESHEET_FORM_PATH} element={<PublicTimesheetPage />} />
         <Route path="*" element={(
           <AuthProvider>
             <AuthGate />
