@@ -7,8 +7,12 @@ import { Btn, BtnPrimary, BtnGhost, Empty } from '../project-management/styles/s
 import { DAY_LABELS, weekStartIso, addDays, dateForDay, fmtRange, fmtDayHeading, toIso } from './utils/week';
 
 let rowSeq = 0;
-const newRow = (day) => ({ localId: `r${++rowSeq}`, day, projectId: '', taskDescription: '', hours: '' });
+// kind: 'work' (project + activity + hours) | 'leave' (leaveType, hours fixed
+// server-side, no activity needed). activityChoice is a standardActivities
+// value, or '__other__' to reveal the free-text taskDescription box.
+const newRow = (day) => ({ localId: `r${++rowSeq}`, day, kind: 'work', projectId: '', leaveType: '', activityChoice: '', taskDescription: '', hours: '' });
 const defaultRows = () => [0, 1, 2, 3, 4, 5].map(newRow);
+const OTHER_ACTIVITY = '__other__';
 
 function input(theme, extra) {
   return {
@@ -74,7 +78,12 @@ export default function MyTimesheetPanel({ currentUser }) {
           week.entries.forEach(e => {
             const dayIdx = Math.round((new Date(e.entryDate) - new Date(ws)) / 86400000);
             const list = byDay.get(dayIdx) || [];
-            list.push({ localId: `r${++rowSeq}`, day: dayIdx, projectId: String(e.projectId), taskDescription: e.taskDescription, hours: String(e.hours) });
+            if (e.entryType === 'leave') {
+              list.push({ localId: `r${++rowSeq}`, day: dayIdx, kind: 'leave', projectId: '', leaveType: e.leaveType, activityChoice: '', taskDescription: e.taskDescription, hours: String(e.hours) });
+            } else {
+              const isStandard = (meta?.standardActivities || []).includes(e.taskDescription);
+              list.push({ localId: `r${++rowSeq}`, day: dayIdx, kind: 'work', projectId: String(e.projectId), leaveType: '', activityChoice: isStandard ? e.taskDescription : OTHER_ACTIVITY, taskDescription: e.taskDescription, hours: String(e.hours) });
+            }
             byDay.set(dayIdx, list);
           });
           const loaded = [];
@@ -88,7 +97,7 @@ export default function MyTimesheetPanel({ currentUser }) {
       })
       .catch(err => setError(apiErrorMessage(err, 'Failed to load this week.')))
       .finally(() => setLoading(false));
-  }, []);
+  }, [meta]);
 
   useEffect(() => { loadWeek(weekStart); }, [weekStart, loadWeek]);
 
@@ -98,8 +107,23 @@ export default function MyTimesheetPanel({ currentUser }) {
   const updateRow = (localId, patch) => setRows(rs => rs.map(r => (r.localId === localId ? { ...r, ...patch } : r)));
   const addRowForDay = (day) => setRows(rs => [...rs, newRow(day)]);
 
+  // Project/Leave is one dropdown — "leave:<type>" selects a Leave/Holiday
+  // row instead of a real project (fixed hours, no activity needed).
+  const handleKindChange = (r, value) => {
+    if (value.startsWith('leave:')) {
+      const leaveType = value.slice('leave:'.length);
+      const lt = (meta?.leaveTypes || []).find(x => x.value === leaveType);
+      updateRow(r.localId, { kind: 'leave', leaveType, projectId: '', activityChoice: '', taskDescription: '', hours: lt ? String(lt.hours) : '' });
+    } else {
+      updateRow(r.localId, { kind: 'work', projectId: value, leaveType: '' });
+    }
+  };
+  const handleActivityChange = (r, value) => {
+    updateRow(r.localId, value === OTHER_ACTIVITY ? { activityChoice: value, taskDescription: '' } : { activityChoice: value, taskDescription: value });
+  };
+
   const dayGroups = useMemo(() => [0, 1, 2, 3, 4, 5].map(d => ({ day: d, rows: rows.filter(r => r.day === d) })), [rows]);
-  const activeRows = useMemo(() => rows.filter(r => r.projectId && r.hours), [rows]);
+  const activeRows = useMemo(() => rows.filter(r => (r.kind === 'leave' ? !!r.leaveType : (r.projectId && r.hours))), [rows]);
 
   const totals = useMemo(() => {
     const byDay = {};
@@ -109,8 +133,10 @@ export default function MyTimesheetPanel({ currentUser }) {
       const h = Number(r.hours) || 0;
       week += h;
       byDay[r.day] = (byDay[r.day] || 0) + h;
-      const pname = meta?.projects.find(p => String(p.projectId) === String(r.projectId))?.projectName || '—';
-      byProject[pname] = (byProject[pname] || 0) + h;
+      const label = r.kind === 'leave'
+        ? (meta?.leaveTypes?.find(x => x.value === r.leaveType)?.label || 'Leave')
+        : (meta?.projects.find(p => String(p.projectId) === String(r.projectId))?.projectName || '—');
+      byProject[label] = (byProject[label] || 0) + h;
     }
     return { week, byDay, byProject };
   }, [activeRows, meta]);
@@ -119,26 +145,38 @@ export default function MyTimesheetPanel({ currentUser }) {
     employeeName: employeeName.trim(),
     deptId: deptId ? parseInt(deptId, 10) : null,
     weekStartDate: weekStart,
-    entries: activeRows.map(r => ({
+    entries: activeRows.map(r => (r.kind === 'leave' ? {
       date: dateForDay(weekStart, r.day),
+      entryType: 'leave',
+      leaveType: r.leaveType,
+    } : {
+      date: dateForDay(weekStart, r.day),
+      entryType: 'work',
       projectId: parseInt(r.projectId, 10),
       taskDescription: r.taskDescription.trim(),
       hours: parseInt(r.hours, 10),
     })),
   });
 
-  const validateBeforeSave = () => {
+  const validateBeforeSave = (submitFinal) => {
     if (!employeeName.trim()) return 'Please enter your name.';
     if (!deptId) return 'Please select a department.';
     if (activeRows.length === 0) return 'Add at least one entry with a project and time spent.';
     for (const r of activeRows) {
-      if (!r.taskDescription.trim()) return 'Every entry with a project needs a task/activity description.';
+      if (r.kind === 'work' && !r.taskDescription.trim()) return 'Every project entry needs an activity selected (or described, under "Other").';
+    }
+    // Daily total only has to be exactly 8h to SUBMIT — a draft can stay partial.
+    if (submitFinal) {
+      const byDay = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+      for (const r of activeRows) byDay[r.day] = (byDay[r.day] || 0) + (Number(r.hours) || 0);
+      const badDays = [0, 1, 2, 3, 4, 5].filter(d => (byDay[d] || 0) !== 8);
+      if (badDays.length) return `Every day must total exactly 8 hours before submitting — ${badDays.map(d => `${fmtDayHeading(weekStart, d)}: ${byDay[d] || 0}h`).join('; ')}.`;
     }
     return '';
   };
 
   const doSave = async (submitFinal) => {
-    const v = validateBeforeSave();
+    const v = validateBeforeSave(submitFinal);
     if (v) { setError(v); setNotice(''); return; }
     setError(''); setNotice('');
     setSaving(submitFinal ? 'submit' : 'draft');
@@ -209,27 +247,52 @@ export default function MyTimesheetPanel({ currentUser }) {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginBottom: 18 }}>
             {dayGroups.map(({ day, rows: dayRows }) => (
               <div key={day} style={{ background: theme.colors.white, border: `1px solid ${theme.colors.border}`, borderRadius: theme.radius.lg, padding: '16px 18px 14px' }}>
-                <div style={{ fontSize: 13, fontWeight: 700, color: theme.colors.onyx, marginBottom: 12 }}>
-                  {fmtDayHeading(weekStart, day)}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: theme.colors.onyx }}>
+                    {fmtDayHeading(weekStart, day)}
+                  </div>
+                  <div style={{ fontSize: 11.5, fontWeight: 700, color: (totals.byDay[day] || 0) === 8 ? theme.colors.success : theme.colors.ash }}>
+                    {totals.byDay[day] || 0} / 8 hrs
+                  </div>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                   {dayRows.map(r => (
                     <div key={r.localId} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-start' }}>
                       <div style={{ flex: '2 1 200px' }}>
-                        <select value={r.projectId} disabled={isLocked} onChange={e => updateRow(r.localId, { projectId: e.target.value })} style={input(theme)}>
+                        <select value={r.kind === 'leave' ? `leave:${r.leaveType}` : r.projectId} disabled={isLocked} onChange={e => handleKindChange(r, e.target.value)} style={input(theme)}>
                           <option value="">Select project…</option>
-                          {meta.projects.map(p => <option key={p.projectId} value={p.projectId}>{p.projectName}</option>)}
+                          <optgroup label="Leave / Holiday">
+                            {(meta.leaveTypes || []).map(lt => <option key={lt.value} value={`leave:${lt.value}`}>{lt.label} ({lt.hours}h)</option>)}
+                          </optgroup>
+                          <optgroup label="Projects">
+                            {meta.projects.map(p => <option key={p.projectId} value={p.projectId}>{p.projectName}</option>)}
+                          </optgroup>
                         </select>
                       </div>
-                      <div style={{ flex: '3 1 240px' }}>
-                        <textarea value={r.taskDescription} disabled={isLocked} onChange={e => updateRow(r.localId, { taskDescription: e.target.value })} placeholder="What did you work on?" rows={3} style={input(theme, { resize: 'vertical', minHeight: 70, fontFamily: 'inherit' })} />
-                      </div>
-                      <div style={{ flex: '1 1 130px' }}>
-                        <select value={r.hours} disabled={isLocked} onChange={e => updateRow(r.localId, { hours: e.target.value })} style={input(theme)}>
-                          <option value="">Time spent…</option>
-                          {meta.hourOptions.map(h => <option key={h} value={h}>{h} Hour{h > 1 ? 's' : ''}</option>)}
-                        </select>
-                      </div>
+                      {r.kind === 'leave' ? (
+                        <div style={{ flex: '4 1 300px', minHeight: 38, display: 'flex', alignItems: 'center', fontSize: 12.5, color: theme.colors.ash }}>
+                          {r.hours} hour{r.hours === '1' ? '' : 's'} — no activity needed for a leave/holiday entry.
+                        </div>
+                      ) : (
+                        <>
+                          <div style={{ flex: '3 1 240px' }}>
+                            <select value={r.activityChoice} disabled={isLocked} onChange={e => handleActivityChange(r, e.target.value)} style={input(theme)}>
+                              <option value="">What did you work on…</option>
+                              {meta.standardActivities.map(a => <option key={a} value={a}>{a}</option>)}
+                              <option value={OTHER_ACTIVITY}>Other</option>
+                            </select>
+                            {r.activityChoice === OTHER_ACTIVITY && (
+                              <textarea value={r.taskDescription} disabled={isLocked} onChange={e => updateRow(r.localId, { taskDescription: e.target.value })} placeholder="Describe the activity" rows={3} style={input(theme, { marginTop: 8, resize: 'vertical', minHeight: 70, fontFamily: 'inherit' })} />
+                            )}
+                          </div>
+                          <div style={{ flex: '1 1 130px' }}>
+                            <select value={r.hours} disabled={isLocked} onChange={e => updateRow(r.localId, { hours: e.target.value })} style={input(theme)}>
+                              <option value="">Time spent…</option>
+                              {meta.hourOptions.map(h => <option key={h} value={h}>{h} Hour{h > 1 ? 's' : ''}</option>)}
+                            </select>
+                          </div>
+                        </>
+                      )}
                     </div>
                   ))}
                 </div>

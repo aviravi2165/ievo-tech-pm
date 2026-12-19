@@ -22,8 +22,12 @@ function loadProfile() { try { return JSON.parse(localStorage.getItem(PROFILE_KE
 function saveProfile(p) { try { localStorage.setItem(PROFILE_KEY, JSON.stringify(p)); } catch { /* storage blocked — just don't remember */ } }
 
 let rowSeq = 0;
-const newRow = (day) => ({ localId: `r${++rowSeq}`, day, projectId: '', taskDescription: '', hours: '' });
+// kind: 'work' (project + activity + hours) | 'leave' (leaveType, hours fixed
+// server-side, no activity needed). activityChoice is a standardActivities
+// value, or '__other__' to reveal the free-text taskDescription box.
+const newRow = (day) => ({ localId: `r${++rowSeq}`, day, kind: 'work', projectId: '', leaveType: '', activityChoice: '', taskDescription: '', hours: '' });
 const defaultRows = () => [0, 1, 2, 3, 4, 5].map(newRow);
+const OTHER_ACTIVITY = '__other__';
 
 export default function PublicTimesheetPage() {
   const theme = useTheme();
@@ -57,8 +61,30 @@ export default function PublicTimesheetPage() {
   const updateRow = (localId, patch) => setRows(rs => rs.map(r => (r.localId === localId ? { ...r, ...patch } : r)));
   const addRowForDay = (day) => setRows(rs => [...rs, newRow(day)]);
 
-  const activeRows = useMemo(() => rows.filter(r => r.projectId && r.hours), [rows]);
+  // Project/Leave is one dropdown — "leave:<type>" selects a Leave/Holiday
+  // row instead of a real project (fixed hours, no activity needed).
+  const handleKindChange = (r, value) => {
+    if (value.startsWith('leave:')) {
+      const leaveType = value.slice('leave:'.length);
+      const lt = (options?.leaveTypes || []).find(x => x.value === leaveType);
+      updateRow(r.localId, { kind: 'leave', leaveType, projectId: '', activityChoice: '', taskDescription: '', hours: lt ? String(lt.hours) : '' });
+    } else {
+      updateRow(r.localId, { kind: 'work', projectId: value, leaveType: '' });
+    }
+  };
+  const handleActivityChange = (r, value) => {
+    updateRow(r.localId, value === OTHER_ACTIVITY ? { activityChoice: value, taskDescription: '' } : { activityChoice: value, taskDescription: value });
+  };
+
+  const activeRows = useMemo(() => rows.filter(r => (
+    r.kind === 'leave' ? !!r.leaveType : (r.projectId && r.hours)
+  )), [rows]);
   const totalHours = useMemo(() => activeRows.reduce((s, r) => s + (Number(r.hours) || 0), 0), [activeRows]);
+  const dayTotals = useMemo(() => {
+    const t = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    for (const r of activeRows) t[r.day] = (t[r.day] || 0) + (Number(r.hours) || 0);
+    return t;
+  }, [activeRows]);
 
   const resetForm = () => {
     setRows(defaultRows());
@@ -72,7 +98,12 @@ export default function PublicTimesheetPage() {
     if (!deptId) { setError('Please select a department.'); return; }
     if (activeRows.length === 0) { setError('Add at least one entry with a project and time spent.'); return; }
     for (const r of activeRows) {
-      if (!r.taskDescription.trim()) { setError('Every entry with a project needs a task/activity description.'); return; }
+      if (r.kind === 'work' && !r.taskDescription.trim()) { setError('Every project entry needs an activity selected (or described, under "Other").'); return; }
+    }
+    const badDays = [0, 1, 2, 3, 4, 5].filter(d => (dayTotals[d] || 0) !== 8);
+    if (badDays.length) {
+      setError(`Every day must total exactly 8 hours before you can submit — ${badDays.map(d => `${fmtDayHeading(weekStart, d)}: ${dayTotals[d] || 0}h`).join('; ')}.`);
+      return;
     }
     setError('');
     setSubmitting(true);
@@ -83,8 +114,13 @@ export default function PublicTimesheetPage() {
         deptId: parseInt(deptId, 10),
         weekStartDate: weekStart,
         website,
-        entries: activeRows.map(r => ({
+        entries: activeRows.map(r => (r.kind === 'leave' ? {
           date: dateForDay(weekStart, r.day),
+          entryType: 'leave',
+          leaveType: r.leaveType,
+        } : {
+          date: dateForDay(weekStart, r.day),
+          entryType: 'work',
           projectId: parseInt(r.projectId, 10),
           taskDescription: r.taskDescription.trim(),
           hours: parseInt(r.hours, 10),
@@ -165,27 +201,52 @@ export default function PublicTimesheetPage() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 18, marginBottom: 20 }}>
                 {dayGroups.map(({ day, rows: dayRows }) => (
                   <div key={day} style={{ border: `1px solid ${edge}`, borderRadius: theme.radius.sm, background: c.greige, padding: '16px 16px 14px' }}>
-                    <div style={{ fontSize: 13.5, fontWeight: 700, color: BRAND.ink, marginBottom: 12 }}>
-                      {fmtDayHeading(weekStart, day)}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: BRAND.ink }}>
+                        {fmtDayHeading(weekStart, day)}
+                      </div>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: (dayTotals[day] || 0) === 8 ? c.success : c.ash }}>
+                        {dayTotals[day] || 0} / 8 hrs
+                      </div>
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                       {dayRows.map(r => (
                         <div key={r.localId} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-start' }}>
                           <div style={{ flex: '2 1 200px' }}>
-                            <select value={r.projectId} onChange={e => updateRow(r.localId, { projectId: e.target.value })} style={input}>
+                            <select value={r.kind === 'leave' ? `leave:${r.leaveType}` : r.projectId} onChange={e => handleKindChange(r, e.target.value)} style={input}>
                               <option value="">Select project…</option>
-                              {options.projects.map(p => <option key={p.projectId} value={p.projectId}>{p.projectName}</option>)}
+                              <optgroup label="Leave / Holiday">
+                                {(options.leaveTypes || []).map(lt => <option key={lt.value} value={`leave:${lt.value}`}>{lt.label} ({lt.hours}h)</option>)}
+                              </optgroup>
+                              <optgroup label="Projects">
+                                {options.projects.map(p => <option key={p.projectId} value={p.projectId}>{p.projectName}</option>)}
+                              </optgroup>
                             </select>
                           </div>
-                          <div style={{ flex: '3 1 240px' }}>
-                            <textarea value={r.taskDescription} onChange={e => updateRow(r.localId, { taskDescription: e.target.value })} placeholder="What did you work on?" rows={3} style={{ ...input, resize: 'vertical', minHeight: 76, fontFamily: theme.font.body }} />
-                          </div>
-                          <div style={{ flex: '1 1 130px' }}>
-                            <select value={r.hours} onChange={e => updateRow(r.localId, { hours: e.target.value })} style={input}>
-                              <option value="">Time spent…</option>
-                              {options.hourOptions.map(h => <option key={h} value={h}>{h} Hour{h > 1 ? 's' : ''}</option>)}
-                            </select>
-                          </div>
+                          {r.kind === 'leave' ? (
+                            <div style={{ flex: '4 1 300px', minHeight: 44, display: 'flex', alignItems: 'center', fontSize: 13.5, color: c.ash }}>
+                              {r.hours} hour{r.hours === '1' ? '' : 's'} — no activity needed for a leave/holiday entry.
+                            </div>
+                          ) : (
+                            <>
+                              <div style={{ flex: '3 1 240px' }}>
+                                <select value={r.activityChoice} onChange={e => handleActivityChange(r, e.target.value)} style={input}>
+                                  <option value="">What did you work on…</option>
+                                  {options.standardActivities.map(a => <option key={a} value={a}>{a}</option>)}
+                                  <option value={OTHER_ACTIVITY}>Other</option>
+                                </select>
+                                {r.activityChoice === OTHER_ACTIVITY && (
+                                  <textarea value={r.taskDescription} onChange={e => updateRow(r.localId, { taskDescription: e.target.value })} placeholder="Describe the activity" rows={3} style={{ ...input, marginTop: 8, resize: 'vertical', minHeight: 76, fontFamily: theme.font.body }} />
+                                )}
+                              </div>
+                              <div style={{ flex: '1 1 130px' }}>
+                                <select value={r.hours} onChange={e => updateRow(r.localId, { hours: e.target.value })} style={input}>
+                                  <option value="">Time spent…</option>
+                                  {options.hourOptions.map(h => <option key={h} value={h}>{h} Hour{h > 1 ? 's' : ''}</option>)}
+                                </select>
+                              </div>
+                            </>
+                          )}
                         </div>
                       ))}
                     </div>

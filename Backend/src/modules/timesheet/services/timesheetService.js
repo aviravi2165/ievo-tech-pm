@@ -28,6 +28,29 @@ const MAX_TASK_LEN = 500;
 const MAX_REMARKS_LEN = 500;
 const MAX_NAME_LEN = 150;
 
+// Leave/Holiday entries are a separate entry_type (never fake rows in
+// pm_projects, so they never show up in the real Project Master's reports,
+// budgets or hidden-projects list) — hours are fixed server-side from
+// leave_type, never trusted from the client.
+const LEAVE_TYPES = ['full_day', 'half_day', 'holiday'];
+const LEAVE_HOURS = { full_day: 8, half_day: 4, holiday: 8 };
+const LEAVE_LABELS = { full_day: 'Full Day Leave', half_day: 'Half Day Leave', holiday: 'Holiday' };
+
+// Default "what did you work on" choices — a plain dropdown (no master
+// table yet); the client always offers an "Other (not listed)" option that
+// falls back to free text, so this list is never a hard limit.
+const STANDARD_ACTIVITIES = [
+  'Client Meeting',
+  'Internal Meeting',
+  'Testing',
+  'Research',
+  'Support',
+  'Planning & Scheduling',
+  'Outdoor Duty',
+  'Skill Development',
+  'Documentation',
+];
+
 function pad(n) { return String(n).padStart(2, '0'); }
 function toIsoDate(d) { return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; }
 
@@ -59,20 +82,34 @@ function weekBounds(weekStartIso) {
   return { weekStartDate: toIsoDate(monday), weekEndDate: toIsoDate(saturday), mondayUtc: monday };
 }
 
-function validateEntries(entries, mondayUtc) {
+// `enforceDailyTotal` is only true on an actual submit (app or public) —
+// a draft can be saved half-finished. When true, every one of the week's
+// 6 days (Mon-Sat) must sum to exactly 8 hours, work + leave combined —
+// that's the whole reason leave/holiday entries exist: to let a day with
+// no real project work still reach 8 so the week can be submitted.
+function validateEntries(entries, mondayUtc, { enforceDailyTotal = false } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) {
     throw httpError(400, 'At least one timesheet entry is required.');
   }
   if (entries.length > 200) throw httpError(400, 'Too many entries in one week.');
 
   const weekEndExclusive = mondayUtc.getTime() + 6 * 86400000; // Mon..Sat inclusive
-  return entries.map((raw, idx) => {
+  const mapped = entries.map((raw, idx) => {
     const n = idx + 1;
     const date = parseIsoDate(raw?.date);
     if (!date) throw httpError(400, `Entry ${n}: a valid date is required.`);
     if (date.getTime() < mondayUtc.getTime() || date.getTime() >= weekEndExclusive) {
       throw httpError(400, `Entry ${n}: date must fall within the selected Mon-Sat week.`);
     }
+    const remarks = raw?.remarks != null ? String(raw.remarks).trim().slice(0, MAX_REMARKS_LEN) : null;
+
+    if (raw?.entryType === 'leave') {
+      const leaveType = String(raw?.leaveType ?? '').trim();
+      if (!LEAVE_TYPES.includes(leaveType)) throw httpError(400, `Entry ${n}: a valid leave type is required.`);
+      const taskDescription = String(raw?.taskDescription ?? '').trim().slice(0, MAX_TASK_LEN) || LEAVE_LABELS[leaveType];
+      return { date: toIsoDate(date), entryType: 'leave', leaveType, projectId: null, taskDescription, hours: LEAVE_HOURS[leaveType], remarks: remarks || null };
+    }
+
     const projectId = parseInt(raw?.projectId, 10);
     if (!Number.isInteger(projectId) || projectId <= 0) throw httpError(400, `Entry ${n}: a project is required.`);
     const taskDescription = String(raw?.taskDescription ?? '').trim();
@@ -80,9 +117,23 @@ function validateEntries(entries, mondayUtc) {
     if (taskDescription.length > MAX_TASK_LEN) throw httpError(400, `Entry ${n}: task description is too long.`);
     const hours = parseInt(raw?.hours, 10);
     if (!VALID_HOURS.includes(hours)) throw httpError(400, `Entry ${n}: time spent must be between 1 and 8 hours.`);
-    const remarks = raw?.remarks != null ? String(raw.remarks).trim().slice(0, MAX_REMARKS_LEN) : null;
-    return { date: toIsoDate(date), projectId, taskDescription, hours, remarks: remarks || null };
+    return { date: toIsoDate(date), entryType: 'work', leaveType: null, projectId, taskDescription, hours, remarks: remarks || null };
   });
+
+  if (enforceDailyTotal) {
+    const byDate = new Map();
+    for (const e of mapped) byDate.set(e.date, (byDate.get(e.date) || 0) + e.hours);
+    const problems = [];
+    for (let i = 0; i < 6; i++) {
+      const d = new Date(mondayUtc.getTime() + i * 86400000);
+      const iso = toIsoDate(d);
+      const total = byDate.get(iso) || 0;
+      if (total !== 8) problems.push(`${DAY_NAMES[d.getUTCDay()]} ${iso.slice(8)}/${iso.slice(5, 7)} (${total}h, need 8h)`);
+    }
+    if (problems.length) throw httpError(400, `Every day must total exactly 8 hours before submitting — ${problems.join('; ')}.`);
+  }
+
+  return mapped;
 }
 
 // ── Form metadata — Department & Project dropdowns, sourced live from the
@@ -98,7 +149,11 @@ async function getFormMeta() {
     pool.request().query(`SELECT dept_id AS deptId, dept_name AS deptName FROM dept_master WHERE is_active = 1 ORDER BY dept_name`),
     pool.request().query(`SELECT project_id AS projectId, name AS projectName FROM pm_projects WHERE is_deleted = 0 ${hiddenClause} ORDER BY name`),
   ]);
-  return { departments: depts.recordset, projects: projects.recordset, hourOptions: VALID_HOURS };
+  return {
+    departments: depts.recordset, projects: projects.recordset, hourOptions: VALID_HOURS,
+    standardActivities: STANDARD_ACTIVITIES,
+    leaveTypes: LEAVE_TYPES.map(value => ({ value, label: LEAVE_LABELS[value], hours: LEAVE_HOURS[value] })),
+  };
 }
 
 async function getWeekRow(userId, weekStartDate) {
@@ -114,9 +169,10 @@ async function getEntriesFor(timesheetId) {
   const pool = await getPool();
   const r = await pool.request().input('timesheetId', sql.Int, timesheetId).query(`
     SELECT e.entry_id AS entryId, e.entry_date AS entryDate, e.project_id AS projectId,
-           p.name AS projectName, e.task_description AS taskDescription, e.hours, e.remarks
+           p.name AS projectName, e.task_description AS taskDescription, e.hours, e.remarks,
+           e.entry_type AS entryType, e.leave_type AS leaveType
     FROM timesheet_entries e
-    INNER JOIN pm_projects p ON p.project_id = e.project_id
+    LEFT JOIN pm_projects p ON p.project_id = e.project_id
     WHERE e.timesheet_id = @timesheetId
     ORDER BY e.entry_date, e.entry_id
   `);
@@ -171,7 +227,7 @@ async function getMyHistory(userId) {
 // Shared by both the in-app save (saveWeek, below) and the public,
 // no-login form (submitPublicWeek) — everything that doesn't depend on
 // whether there's a logged-in account.
-async function validateWeekPayload(payload) {
+async function validateWeekPayload(payload, { enforceDailyTotal = false } = {}) {
   const employeeName = String(payload?.employeeName ?? '').trim();
   if (!employeeName) throw httpError(400, 'Employee name is required.');
   if (employeeName.length > MAX_NAME_LEN) throw httpError(400, 'Employee name is too long.');
@@ -180,18 +236,20 @@ async function validateWeekPayload(payload) {
   if (!Number.isInteger(deptId) || deptId <= 0) throw httpError(400, 'Department is required.');
 
   const { weekStartDate, weekEndDate, mondayUtc } = weekBounds(payload?.weekStartDate);
-  const entries = validateEntries(payload?.entries, mondayUtc);
+  const entries = validateEntries(payload?.entries, mondayUtc, { enforceDailyTotal });
 
   const pool = await getPool();
   const deptCheck = await pool.request().input('deptId', sql.Int, deptId)
     .query(`SELECT 1 AS ok FROM dept_master WHERE dept_id = @deptId AND is_active = 1`);
   if (!deptCheck.recordset.length) throw httpError(400, 'Selected department was not found.');
 
-  const projectIds = [...new Set(entries.map(e => e.projectId))];
-  const projCheck = await pool.request().query(
-    `SELECT project_id FROM pm_projects WHERE is_deleted = 0 AND project_id IN (${projectIds.join(',')})`
-  );
-  if (projCheck.recordset.length !== projectIds.length) throw httpError(400, 'One or more selected projects were not found.');
+  const projectIds = [...new Set(entries.filter(e => e.projectId != null).map(e => e.projectId))];
+  if (projectIds.length) {
+    const projCheck = await pool.request().query(
+      `SELECT project_id FROM pm_projects WHERE is_deleted = 0 AND project_id IN (${projectIds.join(',')})`
+    );
+    if (projCheck.recordset.length !== projectIds.length) throw httpError(400, 'One or more selected projects were not found.');
+  }
 
   const totalHours = entries.reduce((sum, e) => sum + e.hours, 0);
   return { employeeName, deptId, weekStartDate, weekEndDate, entries, totalHours };
@@ -206,15 +264,17 @@ async function insertEntries(req, timesheetId, entries) {
       .input('taskDescription', sql.NVarChar(MAX_TASK_LEN), e.taskDescription)
       .input('hours', sql.TinyInt, e.hours)
       .input('remarks', sql.NVarChar(MAX_REMARKS_LEN), e.remarks)
+      .input('entryType', sql.VarChar(10), e.entryType)
+      .input('leaveType', sql.VarChar(20), e.leaveType)
       .query(`
-        INSERT INTO timesheet_entries (timesheet_id, entry_date, project_id, task_description, hours, remarks)
-        VALUES (@timesheetId, @entryDate, @projectId, @taskDescription, @hours, @remarks)
+        INSERT INTO timesheet_entries (timesheet_id, entry_date, project_id, task_description, hours, remarks, entry_type, leave_type)
+        VALUES (@timesheetId, @entryDate, @projectId, @taskDescription, @hours, @remarks, @entryType, @leaveType)
       `);
   }
 }
 
 async function saveWeek(userId, payload, { submit }) {
-  const { employeeName, deptId, weekStartDate, weekEndDate, entries, totalHours } = await validateWeekPayload(payload);
+  const { employeeName, deptId, weekStartDate, weekEndDate, entries, totalHours } = await validateWeekPayload(payload, { enforceDailyTotal: submit });
 
   const existing = await getWeekRow(userId, weekStartDate);
   if (existing && existing.status === 'submitted') {
@@ -273,7 +333,7 @@ async function saveWeek(userId, payload, { submit }) {
 // user_id is nullable and why this can't de-duplicate the way the in-app
 // path does — same tradeoff the public "Share your AI story" form makes.
 async function submitPublicWeek(payload) {
-  const { employeeName, deptId, weekStartDate, weekEndDate, entries, totalHours } = await validateWeekPayload(payload);
+  const { employeeName, deptId, weekStartDate, weekEndDate, entries, totalHours } = await validateWeekPayload(payload, { enforceDailyTotal: true });
 
   let timesheetId;
   await withTransaction(async (req) => {
