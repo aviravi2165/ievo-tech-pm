@@ -22,7 +22,9 @@ const { flagsSupported } = require('../../project-management/services/projectFla
 
 function httpError(status, message) { const e = new Error(message); e.statusCode = status; return e; }
 
-const VALID_HOURS = [1, 2, 3, 4, 5, 6, 7, 8];
+// Quarter-hour (15-minute) granularity, 0.25 .. 10 — a single entry's "Time
+// spent" choices, matching the 10h/day cap enforced below.
+const VALID_HOURS = Array.from({ length: 40 }, (_, i) => Math.round((i + 1) * 0.25 * 100) / 100);
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MAX_TASK_LEN = 500;
 const MAX_REMARKS_LEN = 500;
@@ -46,9 +48,9 @@ const STANDARD_ACTIVITIES = [
   'Research',
   'Support',
   'Planning & Scheduling',
-  'Outdoor Duty',
   'Skill Development',
   'Documentation',
+  'Field Visit / Travel',
 ];
 
 function pad(n) { return String(n).padStart(2, '0'); }
@@ -82,10 +84,17 @@ function weekBounds(weekStartIso) {
   return { weekStartDate: toIsoDate(monday), weekEndDate: toIsoDate(saturday), mondayUtc: monday };
 }
 
+// A valid "time spent" value: > 0, <= 24, and a multiple of 0.25 (15
+// minutes) — matches the CK_timesheet_entries_hours_v2 DB constraint.
+function isQuarterHour(h) {
+  return Number.isFinite(h) && h > 0 && h <= 24 && Math.abs(h * 4 - Math.round(h * 4)) < 1e-9;
+}
+function round2(n) { return Math.round(n * 100) / 100; }
+
 // `enforceDailyTotal` is only true on an actual submit (app or public) —
 // a draft can be saved half-finished. When true, every one of the week's
-// 6 days (Mon-Sat) must sum to exactly 8 hours, work + leave combined —
-// that's the whole reason leave/holiday entries exist: to let a day with
+// 6 days (Mon-Sat) must total AT LEAST 8 hours and AT MOST 10 hours,
+// work + leave combined. Leave/holiday entries are what let a day with
 // no real project work still reach 8 so the week can be submitted.
 function validateEntries(entries, mondayUtc, { enforceDailyTotal = false } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) {
@@ -115,22 +124,23 @@ function validateEntries(entries, mondayUtc, { enforceDailyTotal = false } = {})
     const taskDescription = String(raw?.taskDescription ?? '').trim();
     if (!taskDescription) throw httpError(400, `Entry ${n}: a task/activity description is required.`);
     if (taskDescription.length > MAX_TASK_LEN) throw httpError(400, `Entry ${n}: task description is too long.`);
-    const hours = parseInt(raw?.hours, 10);
-    if (!VALID_HOURS.includes(hours)) throw httpError(400, `Entry ${n}: time spent must be between 1 and 8 hours.`);
+    const hours = round2(parseFloat(raw?.hours));
+    if (!isQuarterHour(hours)) throw httpError(400, `Entry ${n}: time spent must be in 15-minute steps (e.g. 0.25, 1.5, 8).`);
     return { date: toIsoDate(date), entryType: 'work', leaveType: null, projectId, taskDescription, hours, remarks: remarks || null };
   });
 
   if (enforceDailyTotal) {
     const byDate = new Map();
-    for (const e of mapped) byDate.set(e.date, (byDate.get(e.date) || 0) + e.hours);
+    for (const e of mapped) byDate.set(e.date, round2((byDate.get(e.date) || 0) + e.hours));
     const problems = [];
     for (let i = 0; i < 6; i++) {
       const d = new Date(mondayUtc.getTime() + i * 86400000);
       const iso = toIsoDate(d);
       const total = byDate.get(iso) || 0;
-      if (total !== 8) problems.push(`${DAY_NAMES[d.getUTCDay()]} ${iso.slice(8)}/${iso.slice(5, 7)} (${total}h, need 8h)`);
+      if (total < 8) problems.push(`${DAY_NAMES[d.getUTCDay()]} ${iso.slice(8)}/${iso.slice(5, 7)} (${total}h, need at least 8h)`);
+      else if (total > 10) problems.push(`${DAY_NAMES[d.getUTCDay()]} ${iso.slice(8)}/${iso.slice(5, 7)} (${total}h, max 10h)`);
     }
-    if (problems.length) throw httpError(400, `Every day must total exactly 8 hours before submitting — ${problems.join('; ')}.`);
+    if (problems.length) throw httpError(400, `Every day must total between 8 and 10 hours before submitting — ${problems.join('; ')}.`);
   }
 
   return mapped;
@@ -145,14 +155,20 @@ async function getFormMeta() {
   // on a given database, is_hidden doesn't exist yet, so this degrades to
   // "nothing is hidden" rather than erroring.
   const hiddenClause = (await flagsSupported()) ? 'AND is_hidden = 0' : '';
-  const [depts, projects] = await Promise.all([
+  const [depts, projects, names] = await Promise.all([
     pool.request().query(`SELECT dept_id AS deptId, dept_name AS deptName FROM dept_master WHERE is_active = 1 ORDER BY dept_name`),
     pool.request().query(`SELECT project_id AS projectId, name AS projectName FROM pm_projects WHERE is_deleted = 0 ${hiddenClause} ORDER BY name`),
+    // Distinct names already used — fuels an autocomplete suggestion list so
+    // nobody has to retype the same name every week; still a free-text
+    // field, never a locked dropdown (an employee who's never submitted
+    // before shouldn't be blocked from typing their own name).
+    pool.request().query(`SELECT DISTINCT employee_name AS employeeName FROM timesheet_weeks ORDER BY employee_name`),
   ]);
   return {
     departments: depts.recordset, projects: projects.recordset, hourOptions: VALID_HOURS,
     standardActivities: STANDARD_ACTIVITIES,
     leaveTypes: LEAVE_TYPES.map(value => ({ value, label: LEAVE_LABELS[value], hours: LEAVE_HOURS[value] })),
+    employeeNames: names.recordset.map(r => r.employeeName),
   };
 }
 
@@ -176,7 +192,15 @@ async function getEntriesFor(timesheetId) {
     WHERE e.timesheet_id = @timesheetId
     ORDER BY e.entry_date, e.entry_id
   `);
-  return r.recordset.map(row => ({ ...row, entryDate: toIsoDate(new Date(row.entryDate)) }));
+  // A leave/holiday row's project_id is NULL by design (never a fake
+  // pm_projects row) — never leave projectName blank in the API response,
+  // so nothing downstream (exports, PDFs, ad-hoc reports) shows an empty
+  // project string.
+  return r.recordset.map(row => ({
+    ...row,
+    entryDate: toIsoDate(new Date(row.entryDate)),
+    projectName: row.projectName || (row.leaveType ? LEAVE_LABELS[row.leaveType] : row.projectName),
+  }));
 }
 
 function mapHeader(row) {
@@ -251,7 +275,7 @@ async function validateWeekPayload(payload, { enforceDailyTotal = false } = {}) 
     if (projCheck.recordset.length !== projectIds.length) throw httpError(400, 'One or more selected projects were not found.');
   }
 
-  const totalHours = entries.reduce((sum, e) => sum + e.hours, 0);
+  const totalHours = round2(entries.reduce((sum, e) => sum + e.hours, 0));
   return { employeeName, deptId, weekStartDate, weekEndDate, entries, totalHours };
 }
 
@@ -262,7 +286,7 @@ async function insertEntries(req, timesheetId, entries) {
       .input('entryDate', sql.Date, e.date)
       .input('projectId', sql.Int, e.projectId)
       .input('taskDescription', sql.NVarChar(MAX_TASK_LEN), e.taskDescription)
-      .input('hours', sql.TinyInt, e.hours)
+      .input('hours', sql.Decimal(5, 2), e.hours)
       .input('remarks', sql.NVarChar(MAX_REMARKS_LEN), e.remarks)
       .input('entryType', sql.VarChar(10), e.entryType)
       .input('leaveType', sql.VarChar(20), e.leaveType)
@@ -291,7 +315,7 @@ async function saveWeek(userId, payload, { submit }) {
         .input('deptId', sql.Int, deptId)
         .input('weekEndDate', sql.Date, weekEndDate)
         .input('status', sql.VarChar(20), submit ? 'submitted' : 'draft')
-        .input('totalHours', sql.Decimal(6, 1), totalHours)
+        .input('totalHours', sql.Decimal(6, 2), totalHours)
         .query(`
           UPDATE timesheet_weeks SET employee_name = @employeeName, dept_id = @deptId,
                  week_end_date = @weekEndDate, status = @status, total_hours = @totalHours,
@@ -308,7 +332,7 @@ async function saveWeek(userId, payload, { submit }) {
         .input('weekStartDate', sql.Date, weekStartDate)
         .input('weekEndDate', sql.Date, weekEndDate)
         .input('status', sql.VarChar(20), submit ? 'submitted' : 'draft')
-        .input('totalHours', sql.Decimal(6, 1), totalHours)
+        .input('totalHours', sql.Decimal(6, 2), totalHours)
         .query(`
           INSERT INTO timesheet_weeks (user_id, employee_name, dept_id, week_start_date, week_end_date, status, total_hours, submitted_at)
           OUTPUT INSERTED.timesheet_id
@@ -342,7 +366,7 @@ async function submitPublicWeek(payload) {
       .input('deptId', sql.Int, deptId)
       .input('weekStartDate', sql.Date, weekStartDate)
       .input('weekEndDate', sql.Date, weekEndDate)
-      .input('totalHours', sql.Decimal(6, 1), totalHours)
+      .input('totalHours', sql.Decimal(6, 2), totalHours)
       .query(`
         INSERT INTO timesheet_weeks (user_id, employee_name, dept_id, week_start_date, week_end_date, status, total_hours, submitted_at, source)
         OUTPUT INSERTED.timesheet_id
@@ -415,10 +439,14 @@ async function getDashboardSummary(filters = {}) {
     const entryReq = pool.request();
     let entryWhere = `e.timesheet_id IN (${ids.join(',')})`;
     if (projectId) { entryReq.input('projectId', sql.Int, projectId); entryWhere += ` AND e.project_id = @projectId`; }
+    // LEFT JOIN — a leave/holiday entry has no project_id (never a fake
+    // pm_projects row), and must still show up here as its own "Leave/
+    // Holiday" bucket rather than silently vanishing from project-wise
+    // analytics (a project filter still excludes it, same as before).
     const entries = await entryReq.query(`
-      SELECT e.timesheet_id AS timesheetId, e.project_id AS projectId, p.name AS projectName, e.hours
+      SELECT e.timesheet_id AS timesheetId, e.project_id AS projectId, ISNULL(p.name, 'Leave/Holiday') AS projectName, e.hours
       FROM timesheet_entries e
-      INNER JOIN pm_projects p ON p.project_id = e.project_id
+      LEFT JOIN pm_projects p ON p.project_id = e.project_id
       WHERE ${entryWhere}
     `);
     entryRows = entries.recordset;
@@ -460,15 +488,15 @@ async function getDashboardSummary(filters = {}) {
   }
 
   const employeeSummary = [...byEmployee.values()]
-    .map(e => ({ ...e, totalHours: Math.round(e.totalHours * 10) / 10 }))
+    .map(e => ({ ...e, totalHours: Math.round(e.totalHours * 100) / 100 }))
     .sort((a, b) => b.totalHours - a.totalHours);
 
   const projectSummary = [...byProject.values()]
     .map(p => ({
       projectId: p.projectId, projectName: p.projectName,
-      totalHours: Math.round(p.totalHours * 10) / 10,
+      totalHours: Math.round(p.totalHours * 100) / 100,
       employees: [...p.byEmployee.entries()]
-        .map(([employeeName, hours]) => ({ employeeName, hours: Math.round(hours * 10) / 10 }))
+        .map(([employeeName, hours]) => ({ employeeName, hours: Math.round(hours * 100) / 100 }))
         .sort((a, b) => b.hours - a.hours),
     }))
     .sort((a, b) => b.totalHours - a.totalHours);
@@ -476,7 +504,7 @@ async function getDashboardSummary(filters = {}) {
   return {
     employeeSummary,
     projectSummary,
-    totalHours: Math.round(employeeSummary.reduce((s, e) => s + e.totalHours, 0) * 10) / 10,
+    totalHours: Math.round(employeeSummary.reduce((s, e) => s + e.totalHours, 0) * 100) / 100,
     weekCount: new Set(relevantWeeks.map(w => w.weekStartDate.toString?.() ?? w.weekStartDate)).size,
     submissions: relevantWeeks.map(w => ({
       timesheetId: w.timesheetId, employeeName: w.employeeName, deptName: w.deptName,
