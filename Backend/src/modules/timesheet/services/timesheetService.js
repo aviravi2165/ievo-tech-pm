@@ -44,6 +44,7 @@ const LEAVE_LABELS = { full_day: 'Full Day Leave', half_day: 'Half Day Leave', h
 const STANDARD_ACTIVITIES = [
   'Client Meeting',
   'Internal Meeting',
+  'Development',
   'Testing',
   'Research',
   'Support',
