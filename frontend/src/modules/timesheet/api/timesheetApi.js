@@ -29,7 +29,9 @@ export const timesheetApi = {
   saveDraft: (payload) => axiosInstance.post('/api/timesheet/draft', payload).then(r => r.data),
   submit: (payload) => axiosInstance.post('/api/timesheet/submit', payload).then(r => r.data),
 
-  // Admin leadership dashboard.
+  // Leadership dashboard — restricted to admins + designated date-change
+  // approvers (same group everywhere in the app). { allowed: boolean }
+  getDashboardAccess: () => axiosInstance.get('/api/timesheet/dashboard/access').then(r => r.data),
   getDashboardFilters: () => axiosInstance.get('/api/timesheet/dashboard/filters').then(r => r.data),
   getDashboardSummary: (filters) => axiosInstance.get('/api/timesheet/dashboard/summary', { params: filters }).then(r => r.data),
 };

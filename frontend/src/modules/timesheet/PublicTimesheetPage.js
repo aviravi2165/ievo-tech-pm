@@ -8,9 +8,12 @@ import { weekStartIso, addDays, dateForDay, fmtRange, fmtDayHeading, toIso } fro
 
 // "Timesheet" — the OPEN form (no Specula login). Rendered by App.js for
 // /timesheet-form before the login gate, exactly like /ai-story. Unlike the
-// in-app Timesheet module (My Timesheet tab), there is no account to save a
-// draft against, so this is a single-shot submit — see
-// Backend/.../services/timesheetService.js's submitPublicWeek.
+// in-app Timesheet module (My Timesheet tab), there is no account, so final
+// submission is still single-shot and goes straight to the server — see
+// Backend/.../services/timesheetService.js's submitPublicWeek. "Save Draft"
+// here is a local-only convenience (localStorage, per device/browser, keyed
+// by week): it lets someone fill a day at a time without a server round
+// trip or any identity to tie a server-side draft to.
 //
 // Entries are grouped into one card per day (Mon-Sat) with the date fixed —
 // not a day picker — so "which day is this for" is never ambiguous.
@@ -20,6 +23,20 @@ import { weekStartIso, addDays, dateForDay, fmtRange, fmtDayHeading, toIso } fro
 const PROFILE_KEY = 'specula_timesheet_profile';
 function loadProfile() { try { return JSON.parse(localStorage.getItem(PROFILE_KEY) || 'null') || {}; } catch { return {}; } }
 function saveProfile(p) { try { localStorage.setItem(PROFILE_KEY, JSON.stringify(p)); } catch { /* storage blocked — just don't remember */ } }
+
+// Public form has no account, so a "draft" is saved only on this device/browser
+// (localStorage), keyed by week — there is no server round trip and nothing
+// to sync across devices. Cleared once the week is actually submitted.
+const DRAFT_PREFIX = 'specula_timesheet_public_draft_';
+function loadDraft(weekStart) {
+  try { return JSON.parse(localStorage.getItem(DRAFT_PREFIX + weekStart) || 'null'); } catch { return null; }
+}
+function saveDraftRows(weekStart, rows) {
+  try { localStorage.setItem(DRAFT_PREFIX + weekStart, JSON.stringify(rows)); } catch { /* storage blocked — just don't remember */ }
+}
+function clearDraftRows(weekStart) {
+  try { localStorage.removeItem(DRAFT_PREFIX + weekStart); } catch { /* ignore */ }
+}
 
 let rowSeq = 0;
 // kind: 'work' (project + activity + hours) | 'leave' (leaveType, hours fixed
@@ -68,7 +85,25 @@ export default function PublicTimesheetPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [done, setDone] = useState(null); // null | { totalHours }
+
+  // Restore this device's draft for whichever week is selected (including on
+  // first load) — or start blank if this device has none for that week.
+  useEffect(() => {
+    const draft = loadDraft(weekStart);
+    setRows(draft && draft.length ? draft.map(r => ({ ...r, localId: `r${++rowSeq}` })) : defaultRows());
+    setNotice('');
+    setError('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [weekStart]);
+
+  const saveDraft = () => {
+    saveDraftRows(weekStart, rows);
+    saveProfile({ employeeName: employeeName.trim(), deptId });
+    setError('');
+    setNotice('Draft saved on this device — come back later on this same browser to continue (not synced across devices).');
+  };
 
   const weekEnd = useMemo(() => addDays(weekStart, 5), [weekStart]);
   const dayGroups = useMemo(() => [0, 1, 2, 3, 4, 5].map(d => ({ day: d, rows: rows.filter(r => r.day === d) })), [rows]);
@@ -156,6 +191,7 @@ export default function PublicTimesheetPage() {
           hours: parseFloat(r.hours),
         })),
       });
+      clearDraftRows(weekStart);
       setDone({ totalHours: result.totalHours });
     } catch (err) {
       setError(err?.response?.data?.error || 'Could not submit your timesheet. Please try again.');
@@ -328,12 +364,22 @@ export default function PublicTimesheetPage() {
                 <label>Website <input tabIndex={-1} autoComplete="off" value={website} onChange={e => setWebsite(e.target.value)} name="website" /></label>
               </div>
 
+              {notice && <div style={{ color: c.success, fontSize: 13, marginBottom: 12 }}>{notice}</div>}
               {error && <div role="alert" style={{ color: c.danger, fontSize: 13, marginBottom: 12 }}>{error}</div>}
 
-              <button type="submit" disabled={submitting}
-                style={{ width: '100%', background: BRAND.navy, color: c.white, border: 'none', borderRadius: theme.radius.sm, padding: '12px 18px', fontSize: 14.5, fontWeight: 700, cursor: submitting ? 'default' : 'pointer', opacity: submitting ? 0.6 : 1 }}>
-                {submitting ? 'Submitting…' : 'Submit Weekly Timesheet'}
-              </button>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <button type="button" onClick={saveDraft} disabled={submitting}
+                  style={{ flex: '1 1 160px', background: c.white, color: BRAND.navy, border: `1px solid ${BRAND.navy}`, borderRadius: theme.radius.sm, padding: '12px 18px', fontSize: 14.5, fontWeight: 700, cursor: 'pointer' }}>
+                  Save Draft
+                </button>
+                <button type="submit" disabled={submitting}
+                  style={{ flex: '2 1 220px', background: BRAND.navy, color: c.white, border: 'none', borderRadius: theme.radius.sm, padding: '12px 18px', fontSize: 14.5, fontWeight: 700, cursor: submitting ? 'default' : 'pointer', opacity: submitting ? 0.6 : 1 }}>
+                  {submitting ? 'Submitting…' : 'Submit Weekly Timesheet'}
+                </button>
+              </div>
+              <div style={{ fontSize: 11.5, color: c.ash, marginTop: 8 }}>
+                Draft is saved only in this browser, on this device — it isn't synced to any account or other device.
+              </div>
             </form>
           )}
         </div>
