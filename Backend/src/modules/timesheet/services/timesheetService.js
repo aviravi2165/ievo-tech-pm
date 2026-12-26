@@ -410,11 +410,19 @@ function buildDashboardWhere(req, filters) {
 // file, plus the same live Department/Project masters the entry form uses.
 async function getDashboardFilters() {
   const pool = await getPool();
-  const [meta, names] = await Promise.all([
+  const [meta, names, employeeDepts] = await Promise.all([
     getFormMeta(),
     pool.request().query(`SELECT DISTINCT employee_name AS employeeName FROM timesheet_weeks WHERE status = 'submitted' ORDER BY employee_name`),
+    pool.request().query(`SELECT DISTINCT employee_name AS employeeName, dept_id AS deptId FROM timesheet_weeks WHERE status = 'submitted' ORDER BY employee_name`),
   ]);
-  return { ...meta, employeeNames: names.recordset.map(r => r.employeeName) };
+  return {
+    ...meta,
+    employeeNames: names.recordset.map(r => r.employeeName),
+    // Lets the dashboard scope the Employee picker to whichever Department
+    // is currently selected (an employee can span depts across weeks, so
+    // this is pairs, not a 1:1 map).
+    employeeDepts: employeeDepts.recordset,
+  };
 }
 
 async function getDashboardSummary(filters = {}) {

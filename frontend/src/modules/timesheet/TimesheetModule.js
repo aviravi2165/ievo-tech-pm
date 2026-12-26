@@ -1,17 +1,24 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useTheme } from '@emotion/react';
 import { useAuth } from '../auth/AuthContext';
+import { timesheetApi } from './api/timesheetApi';
 import MyTimesheetPanel from './MyTimesheetPanel';
 import TimesheetDashboard from './TimesheetDashboard';
 
 // Timesheet — Weekly Internal Team Timesheet. Same tabbed-module pattern as
-// AILearningModule: everyone gets "My Timesheet"; admins additionally get
-// the leadership "Dashboard" tab (see ../../../Backend/src/modules/timesheet).
+// AILearningModule: everyone gets "My Timesheet" (their own hours only);
+// the leadership "Dashboard" tab is restricted to the same people who can
+// approve a locked project date change (admins ∪ designated date-change
+// approvers — see Backend's dateChangeRequestService.isValidApprover),
+// not just raw admins, so it stays exactly in sync with that permission.
 export default function TimesheetModule() {
   const theme = useTheme();
   const { user } = useAuth();
-  const isAdmin = user?.userType === 'admin';
-  const tabs = [['mine', 'My Timesheet'], ...(isAdmin ? [['dashboard', 'Dashboard']] : [])];
+  const [dashboardAllowed, setDashboardAllowed] = useState(false);
+  useEffect(() => {
+    timesheetApi.getDashboardAccess().then(r => setDashboardAllowed(!!r.allowed)).catch(() => setDashboardAllowed(false));
+  }, []);
+  const tabs = [['mine', 'My Timesheet'], ...(dashboardAllowed ? [['dashboard', 'Dashboard']] : [])];
   const [tab, setTab] = useState(() => {
     try { return sessionStorage.getItem('timesheet_tab') || 'mine'; } catch { return 'mine'; }
   });

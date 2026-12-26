@@ -1,10 +1,11 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useTheme } from '@emotion/react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { timesheetApi } from './api/timesheetApi';
 import { apiErrorMessage } from '../project-management/hooks/toastStore';
 import { Empty, BtnGhost } from '../project-management/styles/shared.styles';
 import { fmtRange } from './utils/week';
+import WeeklyTrendChart from './WeeklyTrendChart';
 
 function input(theme, extra) {
   return {
@@ -99,7 +100,13 @@ export default function TimesheetDashboard() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    timesheetApi.getDashboardFilters().then(setFilterMeta).catch(err => setError(apiErrorMessage(err, 'Failed to load filters.')));
+    timesheetApi.getDashboardFilters().then(meta => {
+      setFilterMeta(meta);
+      // Default to Process Improvement & Development, the department this
+      // dashboard is opened for most — Employee then scopes to it below.
+      const def = (meta.departments || []).find(d => /process improvement/i.test(d.deptName));
+      if (def) setFilters(f => ({ ...f, deptId: String(def.deptId) }));
+    }).catch(err => setError(apiErrorMessage(err, 'Failed to load filters.')));
   }, []);
 
   const load = useCallback(() => {
@@ -112,7 +119,35 @@ export default function TimesheetDashboard() {
   useEffect(() => { load(); }, [load]);
 
   const setFilter = (key, value) => setFilters(f => ({ ...f, [key]: value }));
+  // Department scopes who shows up in Employee — switching it drops any
+  // employee pick that no longer belongs to the new department.
+  const setDept = (deptId) => setFilters(f => ({ ...f, deptId, employeeName: '' }));
   const clearFilters = () => setFilters({ employeeName: '', deptId: '', projectId: '', weekStart: '', weekEnd: '' });
+
+  const employeeOptions = useMemo(() => {
+    const pairs = (filterMeta && filterMeta.employeeDepts) || [];
+    if (!filters.deptId) return (filterMeta && filterMeta.employeeNames) || [];
+    const wanted = String(filters.deptId);
+    return [...new Set(pairs.filter(p => String(p.deptId) === wanted).map(p => p.employeeName))].sort();
+  }, [filterMeta, filters.deptId]);
+
+  // Weekly trend — built client-side from the already-filtered submissions
+  // list, so it always agrees with the filters/tiles/tables above it.
+  const trendWeeks = useMemo(() => {
+    if (!summary) return [];
+    const set = new Set(summary.submissions.map(s => String(s.weekStartDate).slice(0, 10)));
+    return [...set].sort();
+  }, [summary]);
+
+  const trendSeries = useMemo(() => {
+    if (!summary) return [];
+    const totalsByWeek = new Map();
+    for (const s of summary.submissions) {
+      const wk = String(s.weekStartDate).slice(0, 10);
+      totalsByWeek.set(wk, (totalsByWeek.get(wk) || 0) + Number(s.totalHours));
+    }
+    return [{ values: trendWeeks.map(w => Math.round((totalsByWeek.get(w) || 0) * 100) / 100) }];
+  }, [summary, trendWeeks]);
 
   if (!filterMeta) return <div style={{ padding: 24, color: theme.colors.ash, fontSize: 13 }}>Loading…</div>;
 
@@ -124,16 +159,16 @@ export default function TimesheetDashboard() {
       {/* Filters */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end', marginBottom: 18 }}>
         <div>
-          <div style={{ fontSize: 10, color: theme.colors.ash, fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>Employee</div>
-          <input list="ts-employee-names" value={filters.employeeName} onChange={e => setFilter('employeeName', e.target.value)} placeholder="Any" style={input(theme, { width: 160 })} />
-          <datalist id="ts-employee-names">{filterMeta.employeeNames.map(n => <option key={n} value={n} />)}</datalist>
-        </div>
-        <div>
           <div style={{ fontSize: 10, color: theme.colors.ash, fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>Department</div>
-          <select value={filters.deptId} onChange={e => setFilter('deptId', e.target.value)} style={input(theme, { width: 150 })}>
+          <select value={filters.deptId} onChange={e => setDept(e.target.value)} style={input(theme, { width: 190 })}>
             <option value="">Any</option>
             {filterMeta.departments.map(d => <option key={d.deptId} value={d.deptId}>{d.deptName}</option>)}
           </select>
+        </div>
+        <div>
+          <div style={{ fontSize: 10, color: theme.colors.ash, fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>Employee</div>
+          <input list="ts-employee-names" value={filters.employeeName} onChange={e => setFilter('employeeName', e.target.value)} placeholder="Any" style={input(theme, { width: 160 })} />
+          <datalist id="ts-employee-names">{employeeOptions.map(n => <option key={n} value={n} />)}</datalist>
         </div>
         <div>
           <div style={{ fontSize: 10, color: theme.colors.ash, fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>Project</div>
@@ -164,6 +199,11 @@ export default function TimesheetDashboard() {
             <Tile theme={theme} label="Submitted Weeks" value={summary.weekCount} />
             <Tile theme={theme} label="Employees" value={summary.employeeSummary.length} />
             <Tile theme={theme} label="Projects" value={summary.projectSummary.length} />
+          </div>
+
+          <div style={{ background: theme.colors.white, border: `1px solid ${theme.colors.border}`, borderRadius: theme.radius.lg, padding: '16px 18px 10px', marginBottom: 20 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 800, color: theme.colors.onyx, marginBottom: 10 }}>Weekly Hours Trend</div>
+            <WeeklyTrendChart theme={theme} weeks={trendWeeks} series={trendSeries} />
           </div>
 
           <div style={{ display: 'flex', gap: 4, marginBottom: 12, borderBottom: `1px solid ${theme.colors.border}` }}>

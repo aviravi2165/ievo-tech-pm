@@ -1,6 +1,7 @@
 'use strict';
 
 const svc = require('../services/timesheetService');
+const { isValidApprover } = require('../../project-management/services/dateChangeRequestService');
 
 const getMeta = async (req, res, next) => {
   try { res.json(await svc.getFormMeta()); } catch (e) { next(e); }
@@ -42,6 +43,10 @@ const submit = async (req, res, next) => {
   try { res.json(await svc.saveWeek(req.user.userId, req.body, { submit: true })); } catch (e) { next(e); }
 };
 
+const getDashboardAccess = async (req, res, next) => {
+  try { res.json({ allowed: await isValidApprover(req.user.userId) }); } catch (e) { next(e); }
+};
+
 const getDashboardFilters = async (req, res, next) => {
   try { res.json(await svc.getDashboardFilters()); } catch (e) { next(e); }
 };
@@ -53,4 +58,4 @@ const getDashboardSummary = async (req, res, next) => {
   } catch (e) { next(e); }
 };
 
-module.exports = { getMeta, getMine, getHistory, saveDraft, submit, getDashboardFilters, getDashboardSummary, publicFormOptions, publicSubmit };
+module.exports = { getMeta, getMine, getHistory, saveDraft, submit, getDashboardAccess, getDashboardFilters, getDashboardSummary, publicFormOptions, publicSubmit };
